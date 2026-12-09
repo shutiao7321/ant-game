@@ -60,6 +60,18 @@ export function carveSegment(state, x1, y1, x2, y2, radiusCells = 2) {
   }
 }
 
+function pickLocalDigTarget(ant, state) {
+  const base = state.chambers.length > 0
+    ? state.chambers[Math.floor(Math.random() * state.chambers.length)]
+    : { x: CONFIG.NEST.x, y: CONFIG.SURFACE_Y + 60 };
+
+  const angle = Math.random() * Math.PI * 2;
+  const radius = 35 + Math.random() * 75;
+  const tx = Math.max(35, Math.min(CONFIG.WIDTH - 35, base.x + Math.cos(angle) * radius));
+  const ty = Math.max(CONFIG.SURFACE_Y + 24, Math.min(CONFIG.HEIGHT - 26, base.y + Math.sin(angle) * radius));
+  return { tx, ty };
+}
+
 export function spawnEgg(state, role) {
   const dugCells = [];
   const nearChamberDugCells = [];
@@ -89,7 +101,6 @@ export function spawnEgg(state, role) {
 
   const chosen = pool[Math.floor(Math.random() * pool.length)];
 
-  // 卵只記錄固定位置與計時，不會移動也不會挖洞
   state.eggs.push({
     x: chosen.x,
     y: chosen.y,
@@ -254,22 +265,24 @@ function updateWorker(ant, state, idx) {
     const dx = ant.digTargetX - ant.x;
     const dy = ant.digTargetY - ant.y;
     const dist = Math.hypot(dx, dy);
-    ant.angle = Math.atan2(dy, dx) + (Math.random() - 0.5) * 0.25;
+    ant.angle = Math.atan2(dy, dx) + Math.sin(ant.wobblePhase * 1.4) * 0.35;
 
-    const digSpeed = CONFIG.WORKER.speedEmpty * 0.45;
+    const digSpeed = CONFIG.WORKER.speedEmpty * 0.42;
     ant.x += Math.cos(ant.angle) * digSpeed;
     ant.y += Math.sin(ant.angle) * digSpeed;
 
-    if (Math.random() < 0.35) {
+    if (ant.y >= CONFIG.SURFACE_Y && Math.random() < 0.45) {
       carveCircle(state, ant.x, ant.y, 1);
     }
 
     if (dist < 10) {
-      carveCircle(state, ant.x, ant.y, 2);
-      state.chambers.push({ x: ant.x, y: ant.y });
-      if (state.chambers.length > 10) state.chambers.shift();
+      if (ant.y >= CONFIG.SURFACE_Y) {
+        carveCircle(state, ant.x, ant.y, 2);
+        state.chambers.push({ x: ant.x, y: ant.y });
+        if (state.chambers.length > 10) state.chambers.shift();
+      }
       ant.digging = false;
-      ant.digCooldown = 240;
+      ant.digCooldown = 280;
     }
     return;
   }
@@ -410,9 +423,10 @@ function updateWorker(ant, state, idx) {
     }
 
     if (ant.digCooldown === 0 && Math.random() < CONFIG.WORKER.digChance) {
+      const { tx, ty } = pickLocalDigTarget(ant, state);
       ant.digging = true;
-      ant.digTargetX = 70 + Math.random() * (CONFIG.WIDTH - 140);
-      ant.digTargetY = CONFIG.SURFACE_Y + 35 + Math.random() * (CONFIG.HEIGHT - CONFIG.SURFACE_Y - 65);
+      ant.digTargetX = tx;
+      ant.digTargetY = ty;
     }
   }
 }
@@ -431,7 +445,6 @@ function updateSoldier(ant, state) {
     }
   }
 
-  // 在地底時強制往地表出口爬，避免卡住
   if (ant.y >= CONFIG.SURFACE_Y) {
     const exitX = nest.x;
     const exitY = CONFIG.SURFACE_Y - 10;
@@ -441,7 +454,6 @@ function updateSoldier(ant, state) {
     let ny = ant.y + Math.sin(ant.angle) * upSpeed;
 
     if (!isDugAt(state, nx, ny)) {
-      // 朝正上方或往 nest.x 靠攏嘗試上行
       const toShaftX = Math.sign(nest.x - ant.x) * 0.35;
       ant.angle = -Math.PI / 2 + toShaftX;
       nx = ant.x + Math.cos(ant.angle) * upSpeed;
