@@ -129,7 +129,7 @@ function update() {
   }
 
   for (let i = 0; i < state.homePheromone.length; i++) {
-    state.homePheromone[i] *= 0.994;
+    state.homePheromone[i] *= state.evaporation;
     if (state.homePheromone[i] < 0.005) state.homePheromone[i] = 0;
   }
 

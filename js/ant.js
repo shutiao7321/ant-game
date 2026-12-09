@@ -14,7 +14,6 @@ export function createAnt(x, y, role = "worker") {
     digTargetX: 0,
     digTargetY: 0,
     digCooldown: 0,
-    returnSteps: 0,
     wobblePhase: Math.random() * Math.PI * 2,
   };
 }
@@ -93,7 +92,7 @@ export function updateAnts(state) {
     }
 
     if (ant.digCooldown > 0) ant.digCooldown -= 1;
-    ant.wobblePhase += 0.12;
+    ant.wobblePhase += 0.14;
 
     if (ant.role === "soldier") {
       updateSoldier(ant, state);
@@ -119,7 +118,7 @@ export function updateAnts(state) {
 function senseGrid(grid, ant, cols, rows, idx) {
   let bestAngle = ant.angle;
   let bestVal = 0.02;
-  for (let a = -1.05; a <= 1.05; a += 0.35) {
+  for (let a = -1.15; a <= 1.15; a += 0.38) {
     const checkAngle = ant.angle + a;
     const nx = Math.max(0, Math.min(cols - 1, Math.floor((ant.x + Math.cos(checkAngle) * 18) / CONFIG.CELL)));
     const ny = Math.max(0, Math.min(rows - 1, Math.floor((ant.y + Math.sin(checkAngle) * 18) / CONFIG.CELL)));
@@ -170,39 +169,33 @@ function updateWorker(ant, state, idx) {
   const gy = Math.max(0, Math.min(rows - 1, Math.floor(ant.y / CONFIG.CELL)));
 
   if (!ant.hasFood) {
-    ant.returnSteps = 0;
-
+    // 沒帶食物：留下返巢費洛蒙，並循食物費洛蒙找糧
     if (ant.y < CONFIG.SURFACE_Y) {
       const distNest = Math.hypot(ant.x - nest.x, ant.y - nest.y);
-      const trailStrength = Math.max(0.08, 0.65 - distNest / 950);
+      const trailStrength = Math.max(0.05, 0.7 - distNest / 1000);
       homePheromone[idx(gx, gy)] = Math.max(homePheromone[idx(gx, gy)], trailStrength);
     }
 
-    const { bestAngle } = senseGrid(pheromone, ant, cols, rows, idx);
-    ant.angle = bestAngle + (Math.random() - 0.5) * 0.48;
+    const sensedFood = senseGrid(pheromone, ant, cols, rows, idx);
+    if (sensedFood.found) {
+      ant.angle += normalizeAngleDiff(sensedFood.bestAngle, ant.angle) * 0.45 + (Math.random() - 0.5) * 0.35;
+    } else {
+      ant.angle += Math.sin(ant.wobblePhase) * 0.15 + (Math.random() - 0.5) * 0.55;
+    }
 
     if (ant.y > CONFIG.SURFACE_Y + 12 && Math.random() < 0.14) {
       ant.angle = -Math.PI / 2 + (Math.random() - 0.5) * 0.7;
     }
   } else {
-    // 回程隨步數逐漸收斂：前期摸索擺盪較大，往後越走越收斂向返巢費洛蒙與巢穴
-    ant.returnSteps += 1;
-    const convergence = Math.min(0.92, 0.22 + ant.returnSteps * 0.012);
-    const searchNoise = Math.max(0.04, 0.45 * (1 - convergence * 0.85));
-
-    const sensed = senseGrid(homePheromone, ant, cols, rows, idx);
-    const toNestAngle = Math.atan2(nest.y - ant.y, nest.x - ant.x);
-
-    // 結合返巢費洛蒙與巢穴方向，並隨 convergence 逐步收斂
-    let guideAngle = toNestAngle;
-    if (sensed.found) {
-      guideAngle = ant.angle + normalizeAngleDiff(sensed.bestAngle, ant.angle) * 0.65
-        + normalizeAngleDiff(toNestAngle, ant.angle) * 0.35;
+    // 帶著食物：只看前方有沒有返巢費洛蒙；沒有就純靠走路算法摸索，絕不偷看巢穴座標
+    const sensedHome = senseGrid(homePheromone, ant, cols, rows, idx);
+    if (sensedHome.found) {
+      const diff = normalizeAngleDiff(sensedHome.bestAngle, ant.angle);
+      ant.angle += diff * 0.4 + Math.sin(ant.wobblePhase) * 0.12 + (Math.random() - 0.5) * 0.3;
+    } else {
+      // 沒費洛蒙：純摸索走路（平滑擺盪＋隨機轉向）
+      ant.angle += Math.sin(ant.wobblePhase) * 0.25 + (Math.random() - 0.5) * 0.65;
     }
-
-    const wobble = Math.sin(ant.wobblePhase) * searchNoise + (Math.random() - 0.5) * searchNoise;
-    const targetAngle = guideAngle + wobble;
-    ant.angle += normalizeAngleDiff(targetAngle, ant.angle) * (0.25 + convergence * 0.45);
 
     if (ant.y < CONFIG.SURFACE_Y) {
       pheromone[idx(gx, gy)] = Math.min(1, pheromone[idx(gx, gy)] + 0.65);
@@ -225,16 +218,13 @@ function updateWorker(ant, state, idx) {
     for (const f of foods) {
       if (f.amount > 0 && Math.hypot(ant.x - f.x, ant.y - f.y) < 14) {
         ant.hasFood = true;
-        ant.returnSteps = 0;
         f.amount -= 1;
-        // 剛拿到食物先偏轉摸索，之後逐步收斂回巢
-        ant.angle += Math.PI + (Math.random() - 0.5) * 1.1;
+        ant.angle += Math.PI + (Math.random() - 0.5) * 0.8;
         break;
       }
     }
   } else if (Math.hypot(ant.x - nest.x, ant.y - nest.y) < nest.radius + 5) {
     ant.hasFood = false;
-    ant.returnSteps = 0;
     nest.food += 1;
     ant.angle = Math.random() * Math.PI * 2;
 
