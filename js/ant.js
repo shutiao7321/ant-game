@@ -9,11 +9,14 @@ export function createAnt(x, y, role = "worker") {
     hp: isSoldier ? CONFIG.SOLDIER.hp : CONFIG.WORKER.hp,
     maxHp: isSoldier ? CONFIG.SOLDIER.hp : CONFIG.WORKER.hp,
     angle: Math.random() * Math.PI * 2,
+    angularVel: 0,
     hasFood: false,
     digging: false,
     digTargetX: 0,
     digTargetY: 0,
+    digWave: Math.random() * Math.PI * 2,
     digCooldown: 0,
+    turnTimer: Math.floor(Math.random() * 12),
     wobblePhase: Math.random() * Math.PI * 2,
   };
 }
@@ -26,7 +29,7 @@ export function isDugAt(state, x, y) {
   return state.dug[gy * state.cols + gx] === 1;
 }
 
-function carveTunnel(state, x, y, radiusCells = 1) {
+export function carveCircle(state, x, y, radiusCells = 2) {
   const gxCenter = Math.floor(x / CONFIG.CELL);
   const gyCenter = Math.floor(y / CONFIG.CELL);
   const rSq = radiusCells * radiusCells;
@@ -38,26 +41,41 @@ function carveTunnel(state, x, y, radiusCells = 1) {
       const gy = gyCenter + dy;
       if (gx >= 0 && gx < state.cols && gy >= 0 && gy < state.rows) {
         if (gy * CONFIG.CELL >= CONFIG.SURFACE_Y) {
-          state.dug[gy * state.cols + gx] = 1;
+          state.dug[gy * COLS_SAFE(state) + gx] = 1;
         }
       }
     }
   }
 }
 
+function COLS_SAFE(state) {
+  return state.cols;
+}
+
+export function carveSegment(state, x1, y1, x2, y2, radiusCells = 2) {
+  const dist = Math.hypot(x2 - x1, y2 - y1);
+  const steps = Math.max(1, Math.ceil(dist / 3));
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const px = x1 + (x2 - x1) * t;
+    const py = y1 + (y2 - y1) * t;
+    carveCircle(state, px, py, radiusCells);
+  }
+}
+
 export function spawnEgg(state, role) {
-  let ex = CONFIG.NEST.x + (Math.random() - 0.5) * 70;
-  let ey = CONFIG.SURFACE_Y + 45 + Math.random() * (CONFIG.HEIGHT - CONFIG.SURFACE_Y - 75);
+  let ex = CONFIG.NEST.x + (Math.random() - 0.5) * 60;
+  let ey = CONFIG.SURFACE_Y + 50 + Math.random() * (CONFIG.HEIGHT - CONFIG.SURFACE_Y - 85);
 
   if (state.chambers.length > 0) {
     const ch = state.chambers[Math.floor(Math.random() * state.chambers.length)];
-    ex = ch.x + (Math.random() - 0.5) * 18;
-    ey = ch.y + (Math.random() - 0.5) * 18;
+    ex = ch.x + (Math.random() - 0.5) * 16;
+    ey = ch.y + (Math.random() - 0.5) * 12;
   }
 
-  ex = Math.max(24, Math.min(CONFIG.WIDTH - 24, ex));
-  ey = Math.max(CONFIG.SURFACE_Y + 18, Math.min(CONFIG.HEIGHT - 20, ey));
-  carveTunnel(state, ex, ey, 2);
+  ex = Math.max(28, Math.min(CONFIG.WIDTH - 28, ex));
+  ey = Math.max(CONFIG.SURFACE_Y + 20, Math.min(CONFIG.HEIGHT - 22, ey));
+  carveCircle(state, ex, ey, 2);
 
   state.eggs.push({
     x: ex,
@@ -79,6 +97,16 @@ export function updateEggs(state) {
   }
 }
 
+function steerSmooth(ant, desiredAngle, maxTurnSpeed = 0.08, inertia = 0.78) {
+  let diff = desiredAngle - ant.angle;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+
+  const targetVel = Math.max(-maxTurnSpeed, Math.min(maxTurnSpeed, diff * 0.28));
+  ant.angularVel = ant.angularVel * inertia + targetVel * (1 - inertia);
+  ant.angle += ant.angularVel;
+}
+
 export function updateAnts(state) {
   const { ants } = state;
   const idx = (gx, gy) => gy * state.cols + gx;
@@ -92,7 +120,8 @@ export function updateAnts(state) {
     }
 
     if (ant.digCooldown > 0) ant.digCooldown -= 1;
-    ant.wobblePhase += 0.14;
+    if (ant.turnTimer > 0) ant.turnTimer -= 1;
+    ant.wobblePhase += 0.06;
 
     if (ant.role === "soldier") {
       updateSoldier(ant, state);
@@ -100,67 +129,90 @@ export function updateAnts(state) {
       updateWorker(ant, state, idx);
     }
 
-    if (ant.x < 5 || ant.x > CONFIG.WIDTH - 5) {
+    if (ant.x < 6 || ant.x > CONFIG.WIDTH - 6) {
       ant.angle = Math.PI - ant.angle;
-      ant.x = Math.max(5, Math.min(CONFIG.WIDTH - 5, ant.x));
+      ant.angularVel = 0;
+      ant.x = Math.max(6, Math.min(CONFIG.WIDTH - 6, ant.x));
     }
-    if (ant.y > CONFIG.HEIGHT - 5) {
+    if (ant.y > CONFIG.HEIGHT - 6) {
       ant.angle = -Math.abs(ant.angle);
-      ant.y = CONFIG.HEIGHT - 5;
+      ant.angularVel = 0;
+      ant.y = CONFIG.HEIGHT - 6;
     }
-    if (ant.y < 5) {
+    if (ant.y < 6) {
       ant.angle = Math.abs(ant.angle);
-      ant.y = 5;
+      ant.angularVel = 0;
+      ant.y = 6;
     }
   }
 }
 
 function senseGrid(grid, ant, cols, rows, idx) {
   let bestAngle = ant.angle;
-  let bestVal = 0.02;
-  for (let a = -1.15; a <= 1.15; a += 0.38) {
+  let bestVal = 0.025;
+  for (let a = -0.9; a <= 0.9; a += 0.3) {
     const checkAngle = ant.angle + a;
-    const nx = Math.max(0, Math.min(cols - 1, Math.floor((ant.x + Math.cos(checkAngle) * 18) / CONFIG.CELL)));
-    const ny = Math.max(0, Math.min(rows - 1, Math.floor((ant.y + Math.sin(checkAngle) * 18) / CONFIG.CELL)));
+    const nx = Math.max(0, Math.min(cols - 1, Math.floor((ant.x + Math.cos(checkAngle) * 20) / CONFIG.CELL)));
+    const ny = Math.max(0, Math.min(rows - 1, Math.floor((ant.y + Math.sin(checkAngle) * 20) / CONFIG.CELL)));
     const val = grid[idx(nx, ny)];
     if (val > bestVal) {
       bestVal = val;
       bestAngle = checkAngle;
     }
   }
-  return { bestAngle, found: bestVal > 0.02 };
-}
-
-function normalizeAngleDiff(target, current) {
-  let diff = target - current;
-  while (diff > Math.PI) diff -= Math.PI * 2;
-  while (diff < -Math.PI) diff += Math.PI * 2;
-  return diff;
+  return { bestAngle, found: bestVal > 0.025 };
 }
 
 function updateWorker(ant, state, idx) {
   const { nest, foods, pheromone, homePheromone, cols, rows, soldierRatio, ants, eggs } = state;
 
+  // 蜿蜒挖洞並建立巢狀通道網
   if (ant.digging) {
+    ant.digWave += 0.11;
     const dx = ant.digTargetX - ant.x;
     const dy = ant.digTargetY - ant.y;
     const dist = Math.hypot(dx, dy);
-    ant.angle = Math.atan2(dy, dx) + (Math.random() - 0.5) * 0.25;
 
-    const digSpeed = CONFIG.WORKER.speedEmpty * 0.45;
+    const baseToTarget = Math.atan2(dy, dx);
+    const curveOffset = Math.sin(ant.digWave) * 0.65;
+    steerSmooth(ant, baseToTarget + curveOffset, 0.075, 0.82);
+
+    const prevX = ant.x;
+    const prevY = ant.y;
+    const digSpeed = CONFIG.WORKER.speedEmpty * 0.42;
     ant.x += Math.cos(ant.angle) * digSpeed;
     ant.y += Math.sin(ant.angle) * digSpeed;
 
-    if (Math.random() < 0.35) {
-      carveTunnel(state, ant.x, ant.y, 1);
-    }
+    carveSegment(state, prevX, prevY, ant.x, ant.y, 2);
 
-    if (dist < 10) {
-      carveTunnel(state, ant.x, ant.y, 2);
-      state.chambers.push({ x: ant.x, y: ant.y });
-      if (state.chambers.length > 10) state.chambers.shift();
+    if (dist < 14) {
+      const chamber = { x: ant.x, y: ant.y, rx: 18, ry: 12 };
+      state.chambers.push(chamber);
+      if (state.chambers.length > 14) state.chambers.shift();
+      carveCircle(state, chamber.x, chamber.y, 4);
+
+      // 連接到鄰近巢室形成巢狀結構
+      let nearest = null;
+      let bestDist = Infinity;
+      for (const other of state.chambers) {
+        if (other === chamber) continue;
+        const d = Math.hypot(other.x - chamber.x, other.y - chamber.y);
+        if (d < bestDist) {
+          bestDist = d;
+          nearest = other;
+        }
+      }
+      if (nearest) {
+        const midX = (chamber.x + nearest.x) * 0.5 + (Math.random() - 0.5) * 26;
+        const midY = (chamber.y + nearest.y) * 0.5 + (Math.random() - 0.5) * 18;
+        state.links.push({ x1: chamber.x, y1: chamber.y, cx: midX, cy: midY, x2: nearest.x, y2: nearest.y });
+        carveSegment(state, chamber.x, chamber.y, midX, midY, 2);
+        carveSegment(state, midX, midY, nearest.x, nearest.y, 2);
+        if (state.links.length > 24) state.links.shift();
+      }
+
       ant.digging = false;
-      ant.digCooldown = 240;
+      ant.digCooldown = 300;
     }
     return;
   }
@@ -168,38 +220,39 @@ function updateWorker(ant, state, idx) {
   const gx = Math.max(0, Math.min(cols - 1, Math.floor(ant.x / CONFIG.CELL)));
   const gy = Math.max(0, Math.min(rows - 1, Math.floor(ant.y / CONFIG.CELL)));
 
-  if (!ant.hasFood) {
-    // 沒帶食物：留下返巢費洛蒙，並循食物費洛蒙找糧
-    if (ant.y < CONFIG.SURFACE_Y) {
-      const distNest = Math.hypot(ant.x - nest.x, ant.y - nest.y);
-      const trailStrength = Math.max(0.05, 0.7 - distNest / 1000);
-      homePheromone[idx(gx, gy)] = Math.max(homePheromone[idx(gx, gy)], trailStrength);
-    }
+  if (ant.turnTimer === 0) {
+    ant.turnTimer = 10 + Math.floor(Math.random() * 12);
 
-    const sensedFood = senseGrid(pheromone, ant, cols, rows, idx);
-    if (sensedFood.found) {
-      ant.angle += normalizeAngleDiff(sensedFood.bestAngle, ant.angle) * 0.45 + (Math.random() - 0.5) * 0.35;
+    if (!ant.hasFood) {
+      if (ant.y < CONFIG.SURFACE_Y) {
+        const distNest = Math.hypot(ant.x - nest.x, ant.y - nest.y);
+        const trailStrength = Math.max(0.05, 0.7 - distNest / 1000);
+        homePheromone[idx(gx, gy)] = Math.max(homePheromone[idx(gx, gy)], trailStrength);
+      }
+
+      const sensedFood = senseGrid(pheromone, ant, cols, rows, idx);
+      let desired = sensedFood.found
+        ? sensedFood.bestAngle + (Math.random() - 0.5) * 0.22
+        : ant.angle + (Math.random() - 0.5) * 0.45;
+
+      if (ant.y > CONFIG.SURFACE_Y + 14 && Math.random() < 0.25) {
+        desired = -Math.PI / 2 + (Math.random() - 0.5) * 0.5;
+      }
+      steerSmooth(ant, desired, 0.085, 0.78);
     } else {
-      ant.angle += Math.sin(ant.wobblePhase) * 0.15 + (Math.random() - 0.5) * 0.55;
-    }
+      const sensedHome = senseGrid(homePheromone, ant, cols, rows, idx);
+      let desired = sensedHome.found
+        ? sensedHome.bestAngle + (Math.random() - 0.5) * 0.2
+        : ant.angle + Math.sin(ant.wobblePhase) * 0.25 + (Math.random() - 0.5) * 0.4;
 
-    if (ant.y > CONFIG.SURFACE_Y + 12 && Math.random() < 0.14) {
-      ant.angle = -Math.PI / 2 + (Math.random() - 0.5) * 0.7;
+      steerSmooth(ant, desired, 0.08, 0.8);
     }
   } else {
-    // 帶著食物：只看前方有沒有返巢費洛蒙；沒有就純靠走路算法摸索，絕不偷看巢穴座標
-    const sensedHome = senseGrid(homePheromone, ant, cols, rows, idx);
-    if (sensedHome.found) {
-      const diff = normalizeAngleDiff(sensedHome.bestAngle, ant.angle);
-      ant.angle += diff * 0.4 + Math.sin(ant.wobblePhase) * 0.12 + (Math.random() - 0.5) * 0.3;
-    } else {
-      // 沒費洛蒙：純摸索走路（平滑擺盪＋隨機轉向）
-      ant.angle += Math.sin(ant.wobblePhase) * 0.25 + (Math.random() - 0.5) * 0.65;
-    }
+    steerSmooth(ant, ant.angle, 0.05, 0.85);
+  }
 
-    if (ant.y < CONFIG.SURFACE_Y) {
-      pheromone[idx(gx, gy)] = Math.min(1, pheromone[idx(gx, gy)] + 0.65);
-    }
+  if (ant.hasFood && ant.y < CONFIG.SURFACE_Y) {
+    pheromone[idx(gx, gy)] = Math.min(1, pheromone[idx(gx, gy)] + 0.65);
   }
 
   const speed = ant.hasFood ? CONFIG.WORKER.speedCarry : CONFIG.WORKER.speedEmpty;
@@ -208,6 +261,7 @@ function updateWorker(ant, state, idx) {
 
   if (nextY >= CONFIG.SURFACE_Y && !isDugAt(state, nextX, nextY)) {
     ant.angle += (Math.random() < 0.5 ? 1 : -1) * (Math.PI * 0.65);
+    ant.angularVel = 0;
     return;
   }
 
@@ -219,7 +273,8 @@ function updateWorker(ant, state, idx) {
       if (f.amount > 0 && Math.hypot(ant.x - f.x, ant.y - f.y) < 14) {
         ant.hasFood = true;
         f.amount -= 1;
-        ant.angle += Math.PI + (Math.random() - 0.5) * 0.8;
+        ant.angle += Math.PI + (Math.random() - 0.5) * 0.6;
+        ant.angularVel = 0;
         break;
       }
     }
@@ -227,6 +282,7 @@ function updateWorker(ant, state, idx) {
     ant.hasFood = false;
     nest.food += 1;
     ant.angle = Math.random() * Math.PI * 2;
+    ant.angularVel = 0;
 
     while (nest.food >= CONFIG.NEST.spawnCost && (ants.length + eggs.length) < CONFIG.NEST.maxAnts) {
       nest.food -= CONFIG.NEST.spawnCost;
@@ -236,8 +292,9 @@ function updateWorker(ant, state, idx) {
 
     if (ant.digCooldown === 0 && Math.random() < CONFIG.WORKER.digChance) {
       ant.digging = true;
-      ant.digTargetX = 70 + Math.random() * (CONFIG.WIDTH - 140);
-      ant.digTargetY = CONFIG.SURFACE_Y + 35 + Math.random() * (CONFIG.HEIGHT - CONFIG.SURFACE_Y - 65);
+      ant.digWave = Math.random() * Math.PI * 2;
+      ant.digTargetX = 75 + Math.random() * (CONFIG.WIDTH - 150);
+      ant.digTargetY = CONFIG.SURFACE_Y + 40 + Math.random() * (CONFIG.HEIGHT - CONFIG.SURFACE_Y - 70);
     }
   }
 }
@@ -257,22 +314,26 @@ function updateSoldier(ant, state) {
   }
 
   if (target && ant.y <= CONFIG.SURFACE_Y) {
-    ant.angle = Math.atan2(target.y - ant.y, target.x - ant.x);
-  } else if (ant.y >= CONFIG.SURFACE_Y) {
-    const exitX = nest.x;
-    const exitY = CONFIG.SURFACE_Y - 6;
-    ant.angle = Math.atan2(exitY - ant.y, exitX - ant.x) + (Math.random() - 0.5) * 0.35;
-  } else {
-    const dx = ant.x - nest.x;
-    const dy = ant.y - nest.y;
-    const distFromNest = Math.hypot(dx, dy);
-    if (distFromNest < CONFIG.SOLDIER.patrolMinDist) {
-      ant.angle = Math.atan2(dy, dx) + (Math.random() - 0.5) * 0.4;
-    } else if (distFromNest > CONFIG.SOLDIER.patrolMaxDist) {
-      ant.angle = Math.atan2(-dy, -dx) + (Math.random() - 0.5) * 0.4;
+    steerSmooth(ant, Math.atan2(target.y - ant.y, target.x - ant.x), 0.12, 0.7);
+  } else if (ant.turnTimer === 0) {
+    ant.turnTimer = 14 + Math.floor(Math.random() * 14);
+    if (ant.y >= CONFIG.SURFACE_Y) {
+      const exitAngle = Math.atan2((CONFIG.SURFACE_Y - 6) - ant.y, nest.x - ant.x);
+      steerSmooth(ant, exitAngle + (Math.random() - 0.5) * 0.25, 0.08, 0.8);
     } else {
-      ant.angle += (Math.random() - 0.5) * 0.35;
+      const dx = ant.x - nest.x;
+      const dy = ant.y - nest.y;
+      const distFromNest = Math.hypot(dx, dy);
+      let desired = ant.angle + (Math.random() - 0.5) * 0.4;
+      if (distFromNest < CONFIG.SOLDIER.patrolMinDist) {
+        desired = Math.atan2(dy, dx) + (Math.random() - 0.5) * 0.3;
+      } else if (distFromNest > CONFIG.SOLDIER.patrolMaxDist) {
+        desired = Math.atan2(-dy, -dx) + (Math.random() - 0.5) * 0.3;
+      }
+      steerSmooth(ant, desired, 0.07, 0.82);
     }
+  } else {
+    steerSmooth(ant, ant.angle, 0.05, 0.85);
   }
 
   const speed = target ? CONFIG.SOLDIER.speed : CONFIG.SOLDIER.speed * 0.75;
@@ -280,7 +341,8 @@ function updateSoldier(ant, state) {
   let nextY = ant.y + Math.sin(ant.angle) * speed;
 
   if (nextY >= CONFIG.SURFACE_Y && !isDugAt(state, nextX, nextY)) {
-    ant.angle = Math.atan2((CONFIG.SURFACE_Y - 6) - ant.y, nest.x - ant.x) + (Math.random() - 0.5) * 0.8;
+    ant.angle = Math.atan2((CONFIG.SURFACE_Y - 6) - ant.y, nest.x - ant.x) + (Math.random() - 0.5) * 0.5;
+    ant.angularVel = 0;
     nextX = ant.x + Math.cos(ant.angle) * speed;
     nextY = ant.y + Math.sin(ant.angle) * speed;
     if (nextY >= CONFIG.SURFACE_Y && !isDugAt(state, nextX, nextY)) {

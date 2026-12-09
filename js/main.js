@@ -1,5 +1,5 @@
 import { CONFIG } from "./config.js";
-import { createAnt, spawnEgg, updateAnts, updateEggs } from "./ant.js";
+import { createAnt, spawnEgg, updateAnts, updateEggs, carveSegment, carveCircle } from "./ant.js";
 import { spawnEnemy, updateEnemies } from "./enemy.js";
 
 const canvas = document.getElementById("sim");
@@ -28,6 +28,7 @@ const state = {
   ants: [],
   eggs: [],
   chambers: [],
+  links: [],
   dug: null,
   pheromone: null,
   homePheromone: null,
@@ -53,20 +54,30 @@ function dropRandomFood() {
   spawnFood(x, y, 55 + Math.floor(Math.random() * 35));
 }
 
-function carveInitialShaft(x, startY, endY, radiusCells = 2) {
-  for (let y = startY; y <= endY; y += 3) {
-    const gxCenter = Math.floor(x / CONFIG.CELL);
-    const gyCenter = Math.floor(y / CONFIG.CELL);
-    for (let dy = -radiusCells; dy <= radiusCells; dy++) {
-      for (let dx = -radiusCells; dx <= radiusCells; dx++) {
-        if (dx * dx + dy * dy > radiusCells * radiusCells) continue;
-        const gx = gxCenter + dx;
-        const gy = gyCenter + dy;
-        if (gx >= 0 && gx < COLS && gy >= 0 && gy < ROWS) {
-          state.dug[gy * COLS + gx] = 1;
-        }
-      }
-    }
+function initNestNetwork() {
+  const nx = CONFIG.NEST.x;
+  const sy = CONFIG.SURFACE_Y;
+
+  const c1 = { x: nx, y: sy + 55, rx: 18, ry: 12 };
+  const c2 = { x: nx - 55, y: sy + 115, rx: 20, ry: 13 };
+  const c3 = { x: nx + 65, y: sy + 125, rx: 20, ry: 13 };
+  const c4 = { x: nx, y: sy + 185, rx: 22, ry: 14 };
+
+  state.chambers = [c1, c2, c3, c4];
+  state.links = [
+    { x1: nx, y1: sy, cx: nx - 4, cy: sy + 28, x2: c1.x, y2: c1.y },
+    { x1: c1.x, y1: c1.y, cx: nx - 32, cy: sy + 82, x2: c2.x, y2: c2.y },
+    { x1: c1.x, y1: c1.y, cx: nx + 38, cy: sy + 88, x2: c3.x, y2: c3.y },
+    { x1: c2.x, y1: c2.y, cx: nx - 28, cy: sy + 152, x2: c4.x, y2: c4.y },
+    { x1: c3.x, y1: c3.y, cx: nx + 36, cy: sy + 158, x2: c4.x, y2: c4.y },
+  ];
+
+  for (const lk of state.links) {
+    carveSegment(state, lk.x1, lk.y1, lk.cx, lk.cy, 2);
+    carveSegment(state, lk.cx, lk.cy, lk.x2, lk.y2, 2);
+  }
+  for (const ch of state.chambers) {
+    carveCircle(state, ch.x, ch.y, 4);
   }
 }
 
@@ -80,13 +91,14 @@ function initSim() {
   state.drops = [];
   state.enemies = [];
   state.eggs = [];
-  state.chambers = [{ x: CONFIG.NEST.x, y: CONFIG.SURFACE_Y + 80 }];
+  state.chambers = [];
+  state.links = [];
   state.dug = new Uint8Array(COLS * ROWS);
   state.pheromone = new Float32Array(COLS * ROWS);
   state.homePheromone = new Float32Array(COLS * ROWS);
   state.ants = [];
 
-  carveInitialShaft(CONFIG.NEST.x, CONFIG.SURFACE_Y, CONFIG.SURFACE_Y + 80, 2);
+  initNestNetwork();
 
   state.dropTimerFrames = Math.round(state.dropIntervalSec * CONFIG.FPS);
   state.enemySpawnTimer = Math.round(9 * CONFIG.FPS);
@@ -152,7 +164,7 @@ function draw() {
   ctx.fillStyle = soilGrad;
   ctx.fillRect(0, CONFIG.SURFACE_Y, CONFIG.WIDTH, CONFIG.HEIGHT - CONFIG.SURFACE_Y);
 
-  // 畫圓潤的地下通道
+  // 畫已挖開的地下網格通道
   ctx.fillStyle = "#110b07";
   for (let gy = 0; gy < ROWS; gy++) {
     const py = gy * CONFIG.CELL + CONFIG.CELL * 0.5;
@@ -167,12 +179,36 @@ function draw() {
     }
   }
 
-  // 畫圓潤的巢室空間
-  ctx.fillStyle = "#160f0a";
-  for (const ch of state.chambers) {
+  // 畫巢狀結構的曲線通道骨架與室壁
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  for (const lk of state.links) {
+    ctx.strokeStyle = "#3b281a";
+    ctx.lineWidth = 11;
     ctx.beginPath();
-    ctx.ellipse(ch.x, ch.y, 16, 11, 0, 0, Math.PI * 2);
+    ctx.moveTo(lk.x1, lk.y1);
+    ctx.quadraticCurveTo(lk.cx, lk.cy, lk.x2, lk.y2);
+    ctx.stroke();
+
+    ctx.strokeStyle = "#120b07";
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(lk.x1, lk.y1);
+    ctx.quadraticCurveTo(lk.cx, lk.cy, lk.x2, lk.y2);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 畫地下巢室空間
+  for (const ch of state.chambers) {
+    ctx.fillStyle = "#150e09";
+    ctx.strokeStyle = "#3d2a1c";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(ch.x, ch.y, ch.rx || 18, ch.ry || 12, 0, 0, Math.PI * 2);
     ctx.fill();
+    ctx.stroke();
   }
 
   // 地表與地底分界線
