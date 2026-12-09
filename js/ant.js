@@ -180,19 +180,19 @@ function updateWorker(ant, state, idx) {
   const gy = Math.max(0, Math.min(rows - 1, Math.floor(ant.y / CONFIG.CELL)));
 
   if (!ant.hasFood) {
-    // 沒拿食物：也要留下與感應費洛蒙，但「分岔走出費洛蒙」的機率較高
+    // 空手工蟻走路也產生費洛蒙（較微弱的探索／路徑痕跡），但分岔走出的機率較高
     if (ant.y < CONFIG.SURFACE_Y) {
       const distNest = Math.hypot(ant.x - nest.x, ant.y - nest.y);
       const trailStrength = Math.max(0.05, 0.7 - distNest / 1000);
       homePheromone[idx(gx, gy)] = Math.max(homePheromone[idx(gx, gy)], trailStrength);
+      pheromone[idx(gx, gy)] = Math.min(1, pheromone[idx(gx, gy)] + 0.14);
     }
 
     const sensedFood = senseGrid(pheromone, ant, cols, rows, idx);
-    const branchOutChance = 0.58; // 沒拿食物時較高機率分岔走出去探索
+    const branchOutChance = 0.58;
     if (sensedFood.found && Math.random() > branchOutChance) {
       ant.angle += normalizeAngleDiff(sensedFood.bestAngle, ant.angle) * 0.42 + (Math.random() - 0.5) * 0.35;
     } else {
-      // 分岔出去（較大偏轉或摸索擺盪）
       const branchTurn = (Math.random() < 0.5 ? 1 : -1) * (0.35 + Math.random() * 0.65);
       ant.angle += Math.sin(ant.wobblePhase) * 0.18 + (sensedFood.found ? branchTurn : (Math.random() - 0.5) * 0.65);
     }
@@ -201,14 +201,13 @@ function updateWorker(ant, state, idx) {
       ant.angle = -Math.PI / 2 + (Math.random() - 0.5) * 0.7;
     }
   } else {
-    // 有拿食物：感應返巢費洛蒙，但「分岔走出費洛蒙」的機率較低，更高機率順著費洛蒙走
+    // 搬食物工蟻：分岔走出費洛蒙的機率較低，並留下較強的食物費洛蒙
     const sensedHome = senseGrid(homePheromone, ant, cols, rows, idx);
-    const branchOutChance = 0.18; // 有拿食物時分岔機率較低
+    const branchOutChance = 0.18;
     if (sensedHome.found && Math.random() > branchOutChance) {
       const diff = normalizeAngleDiff(sensedHome.bestAngle, ant.angle);
       ant.angle += diff * 0.45 + Math.sin(ant.wobblePhase) * 0.1 + (Math.random() - 0.5) * 0.25;
     } else {
-      // 低機率分岔或沒聞到費洛蒙時摸索
       const branchTurn = (Math.random() < 0.5 ? 1 : -1) * (0.25 + Math.random() * 0.45);
       ant.angle += Math.sin(ant.wobblePhase) * 0.2 + (sensedHome.found ? branchTurn : (Math.random() - 0.5) * 0.55);
     }
