@@ -180,6 +180,7 @@ function updateWorker(ant, state, idx) {
   const gy = Math.max(0, Math.min(rows - 1, Math.floor(ant.y / CONFIG.CELL)));
 
   if (!ant.hasFood) {
+    // 沒拿食物：也要留下與感應費洛蒙，但「分岔走出費洛蒙」的機率較高
     if (ant.y < CONFIG.SURFACE_Y) {
       const distNest = Math.hypot(ant.x - nest.x, ant.y - nest.y);
       const trailStrength = Math.max(0.05, 0.7 - distNest / 1000);
@@ -187,22 +188,29 @@ function updateWorker(ant, state, idx) {
     }
 
     const sensedFood = senseGrid(pheromone, ant, cols, rows, idx);
-    if (sensedFood.found) {
-      ant.angle += normalizeAngleDiff(sensedFood.bestAngle, ant.angle) * 0.45 + (Math.random() - 0.5) * 0.35;
+    const branchOutChance = 0.58; // 沒拿食物時較高機率分岔走出去探索
+    if (sensedFood.found && Math.random() > branchOutChance) {
+      ant.angle += normalizeAngleDiff(sensedFood.bestAngle, ant.angle) * 0.42 + (Math.random() - 0.5) * 0.35;
     } else {
-      ant.angle += Math.sin(ant.wobblePhase) * 0.15 + (Math.random() - 0.5) * 0.55;
+      // 分岔出去（較大偏轉或摸索擺盪）
+      const branchTurn = (Math.random() < 0.5 ? 1 : -1) * (0.35 + Math.random() * 0.65);
+      ant.angle += Math.sin(ant.wobblePhase) * 0.18 + (sensedFood.found ? branchTurn : (Math.random() - 0.5) * 0.65);
     }
 
     if (ant.y > CONFIG.SURFACE_Y + 12 && Math.random() < 0.14) {
       ant.angle = -Math.PI / 2 + (Math.random() - 0.5) * 0.7;
     }
   } else {
+    // 有拿食物：感應返巢費洛蒙，但「分岔走出費洛蒙」的機率較低，更高機率順著費洛蒙走
     const sensedHome = senseGrid(homePheromone, ant, cols, rows, idx);
-    if (sensedHome.found) {
+    const branchOutChance = 0.18; // 有拿食物時分岔機率較低
+    if (sensedHome.found && Math.random() > branchOutChance) {
       const diff = normalizeAngleDiff(sensedHome.bestAngle, ant.angle);
-      ant.angle += diff * 0.4 + Math.sin(ant.wobblePhase) * 0.12 + (Math.random() - 0.5) * 0.3;
+      ant.angle += diff * 0.45 + Math.sin(ant.wobblePhase) * 0.1 + (Math.random() - 0.5) * 0.25;
     } else {
-      ant.angle += Math.sin(ant.wobblePhase) * 0.25 + (Math.random() - 0.5) * 0.65;
+      // 低機率分岔或沒聞到費洛蒙時摸索
+      const branchTurn = (Math.random() < 0.5 ? 1 : -1) * (0.25 + Math.random() * 0.45);
+      ant.angle += Math.sin(ant.wobblePhase) * 0.2 + (sensedHome.found ? branchTurn : (Math.random() - 0.5) * 0.55);
     }
 
     if (ant.y < CONFIG.SURFACE_Y) {
@@ -267,7 +275,6 @@ function updateSoldier(ant, state) {
   if (target && ant.y <= CONFIG.SURFACE_Y) {
     ant.angle = Math.atan2(target.y - ant.y, target.x - ant.x);
   } else if (ant.y >= CONFIG.SURFACE_Y) {
-    // 在地底時直接朝地表出口方向走，避免卡住
     ant.angle = Math.atan2((CONFIG.SURFACE_Y - 8) - ant.y, nest.x - ant.x) + (Math.random() - 0.5) * 0.25;
   } else {
     const dx = ant.x - nest.x;
@@ -287,7 +294,6 @@ function updateSoldier(ant, state) {
   let nextY = ant.y + Math.sin(ant.angle) * speed;
 
   if (nextY >= CONFIG.SURFACE_Y && !isDugAt(state, nextX, nextY)) {
-    // 碰到未挖通的土塊，直接往上／往出口偏轉，不再卡在原地
     ant.angle = -Math.PI / 2 + (Math.random() - 0.5) * 0.7;
     nextX = ant.x + Math.cos(ant.angle) * speed;
     nextY = ant.y + Math.sin(ant.angle) * speed;
