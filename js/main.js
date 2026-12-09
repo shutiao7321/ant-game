@@ -1,5 +1,5 @@
 import { CONFIG } from "./config.js";
-import { createAnt, updateAnts } from "./ant.js";
+import { createAnt, spawnEgg, updateAnts, updateEggs } from "./ant.js";
 import { spawnEnemy, updateEnemies } from "./enemy.js";
 
 const canvas = document.getElementById("sim");
@@ -24,6 +24,9 @@ const state = {
   drops: [],
   enemies: [],
   ants: [],
+  eggs: [],
+  chambers: [],
+  dug: null,
   pheromone: null,
   onEnemyKilled(x, y, amount) {
     spawnFood(x, y, amount, "#f43f5e");
@@ -31,16 +34,18 @@ const state = {
 };
 
 function spawnFood(x, y, amount = 60, ringColor = "#4ade80") {
-  state.foods.push({ x, y, amount, isMeat: ringColor !== "#4ade80" });
-  state.drops.push({ x, y, radius: 4, alpha: 0.95, color: ringColor });
+  // 食物固定降在地表
+  const safeY = Math.min(y, CONFIG.SURFACE_Y - 18);
+  state.foods.push({ x, y: safeY, amount, isMeat: ringColor !== "#4ade80" });
+  state.drops.push({ x, y: safeY, radius: 4, alpha: 0.95, color: ringColor });
 }
 
 function dropRandomFood() {
-  const margin = 60;
+  const margin = 50;
   let x, y;
   do {
     x = margin + Math.random() * (CONFIG.WIDTH - margin * 2);
-    y = margin + Math.random() * (CONFIG.HEIGHT - margin * 2);
+    y = 35 + Math.random() * (CONFIG.SURFACE_Y - 75);
   } while (Math.hypot(x - state.nest.x, y - state.nest.y) < 110);
 
   spawnFood(x, y, 55 + Math.floor(Math.random() * 35));
@@ -49,21 +54,32 @@ function dropRandomFood() {
 function initSim() {
   state.nest = { x: CONFIG.NEST.x, y: CONFIG.NEST.y, radius: CONFIG.NEST.radius, food: 0 };
   state.foods = [
-    { x: 620, y: 140, amount: 80, isMeat: false },
-    { x: 660, y: 340, amount: 80, isMeat: false },
-    { x: 520, y: 250, amount: 60, isMeat: false },
+    { x: 620, y: 120, amount: 80, isMeat: false },
+    { x: 660, y: 215, amount: 80, isMeat: false },
+    { x: 480, y: 165, amount: 60, isMeat: false },
   ];
   state.drops = [];
   state.enemies = [];
-  state.dropTimerFrames = Math.round(state.dropIntervalSec * CONFIG.FPS);
-  state.enemySpawnTimer = Math.round(6 * CONFIG.FPS);
+  state.eggs = [];
+  state.chambers = [{ x: CONFIG.NEST.x, y: CONFIG.SURFACE_Y + 65 }];
+  state.dug = new Uint8Array(COLS * ROWS);
   state.pheromone = new Float32Array(COLS * ROWS);
   state.ants = [];
 
-  for (let i = 0; i < 30; i++) {
+  // 預先挖出主豎井與初始巢室
+  for (let y = CONFIG.SURFACE_Y; y <= CONFIG.SURFACE_Y + 65; y += 6) {
+    const gx = Math.floor(CONFIG.NEST.x / CONFIG.CELL);
+    const gy = Math.floor(y / CONFIG.CELL);
+    if (gy < ROWS) state.dug[gy * COLS + gx] = 1;
+  }
+
+  state.dropTimerFrames = Math.round(state.dropIntervalSec * CONFIG.FPS);
+  state.enemySpawnTimer = Math.round(9 * CONFIG.FPS);
+
+  for (let i = 0; i < 28; i++) {
     state.ants.push(createAnt(state.nest.x, state.nest.y, "worker"));
   }
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 8; i++) {
     state.ants.push(createAnt(state.nest.x, state.nest.y, "soldier"));
   }
   spawnEnemy(state.enemies);
@@ -97,6 +113,7 @@ function update() {
     if (state.pheromone[i] < 0.005) state.pheromone[i] = 0;
   }
 
+  updateEggs(state);
   updateAnts(state);
   updateEnemies(state);
 }
@@ -104,8 +121,36 @@ function update() {
 function draw() {
   ctx.clearRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 
+  // 地表背景
+  ctx.fillStyle = "#0e131b";
+  ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.SURFACE_Y);
+
+  // 地底岩土層背景
+  ctx.fillStyle = "#241911";
+  ctx.fillRect(0, CONFIG.SURFACE_Y, CONFIG.WIDTH, CONFIG.HEIGHT - CONFIG.SURFACE_Y);
+
+  // 畫已挖開的地底通道與巢室
   for (let gy = 0; gy < ROWS; gy++) {
     for (let gx = 0; gx < COLS; gx++) {
+      if (state.dug[gy * COLS + gx] === 1) {
+        ctx.fillStyle = "#120c08";
+        ctx.fillRect(gx * CONFIG.CELL, gy * CONFIG.CELL, CONFIG.CELL, CONFIG.CELL);
+      }
+    }
+  }
+
+  // 地表與地底分界線
+  ctx.strokeStyle = "#5c4028";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, CONFIG.SURFACE_Y);
+  ctx.lineTo(CONFIG.WIDTH, CONFIG.SURFACE_Y);
+  ctx.stroke();
+
+  // 地表費洛蒙
+  for (let gy = 0; gy < ROWS; gy++) {
+    for (let gx = 0; gx < COLS; gx++) {
+      if (gy * CONFIG.CELL >= CONFIG.SURFACE_Y) continue;
       const p = state.pheromone[gy * COLS + gx];
       if (p > 0.01) {
         ctx.fillStyle = `rgba(96, 165, 250, ${p * 0.45})`;
@@ -114,6 +159,7 @@ function draw() {
     }
   }
 
+  // 畫食物
   let totalFood = 0;
   for (const f of state.foods) {
     if (f.amount > 0) {
@@ -126,6 +172,7 @@ function draw() {
     }
   }
 
+  // 畫波紋特效
   for (const d of state.drops) {
     ctx.strokeStyle = d.color;
     ctx.globalAlpha = Math.max(0, d.alpha);
@@ -136,11 +183,22 @@ function draw() {
     ctx.globalAlpha = 1;
   }
 
+  // 畫地表巢穴
   ctx.fillStyle = "#facc15";
   ctx.beginPath();
   ctx.arc(state.nest.x, state.nest.y, state.nest.radius, 0, Math.PI * 2);
   ctx.fill();
 
+  // 畫地底的「卵」
+  for (const egg of state.eggs) {
+    const progress = 1 - egg.timerFrames / egg.maxFrames;
+    ctx.fillStyle = egg.role === "soldier" ? "#fca5a5" : "#fef08a";
+    ctx.beginPath();
+    ctx.ellipse(egg.x, egg.y, 3.2 + progress * 1.2, 2.2 + progress * 0.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 畫螞蟻
   let workers = 0;
   let soldiers = 0;
   for (const ant of state.ants) {
@@ -152,13 +210,14 @@ function draw() {
       ctx.fill();
     } else {
       workers += 1;
-      ctx.fillStyle = ant.hasFood ? "#fb923c" : "#f8fafc";
+      ctx.fillStyle = ant.hasFood ? "#fb923c" : (ant.digging ? "#fde047" : "#f8fafc");
       ctx.beginPath();
       ctx.arc(ant.x, ant.y, 2.5, 0, Math.PI * 2);
       ctx.fill();
     }
   }
 
+  // 畫敵蟲與血條
   for (const e of state.enemies) {
     ctx.fillStyle = "#a855f7";
     ctx.beginPath();
@@ -175,6 +234,7 @@ function draw() {
 
   document.getElementById("workerCount").textContent = workers;
   document.getElementById("soldierCount").textContent = soldiers;
+  document.getElementById("eggCount").textContent = state.eggs.length;
   document.getElementById("enemyCount").textContent = state.enemies.length;
   document.getElementById("foodStored").textContent = state.nest.food;
   document.getElementById("foodRemain").textContent = totalFood;
@@ -225,9 +285,9 @@ document.getElementById("btnSpawnEnemy").addEventListener("click", () => {
 });
 
 document.getElementById("btnRecruitSoldier").addEventListener("click", () => {
-  if (state.nest.food >= CONFIG.NEST.spawnCost && state.ants.length < CONFIG.NEST.maxAnts) {
+  if (state.nest.food >= CONFIG.NEST.spawnCost && (state.ants.length + state.eggs.length) < CONFIG.NEST.maxAnts) {
     state.nest.food -= CONFIG.NEST.spawnCost;
-    state.ants.push(createAnt(state.nest.x, state.nest.y, "soldier"));
+    spawnEgg(state, "soldier");
   }
 });
 

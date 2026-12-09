@@ -1,17 +1,14 @@
 import { CONFIG } from "./config.js";
 
 export function spawnEnemy(enemies) {
-  const edge = Math.floor(Math.random() * 3);
+  const edge = Math.floor(Math.random() * 2);
   let x, y;
   if (edge === 0) {
     x = CONFIG.WIDTH - 20;
-    y = 40 + Math.random() * (CONFIG.HEIGHT - 80);
-  } else if (edge === 1) {
-    x = 320 + Math.random() * (CONFIG.WIDTH - 350);
-    y = 20;
+    y = 40 + Math.random() * (CONFIG.SURFACE_Y - 80);
   } else {
-    x = 320 + Math.random() * (CONFIG.WIDTH - 350);
-    y = CONFIG.HEIGHT - 20;
+    x = 340 + Math.random() * (CONFIG.WIDTH - 370);
+    y = 20;
   }
 
   enemies.push({
@@ -35,9 +32,11 @@ export function updateEnemies(state) {
       continue;
     }
 
+    // 只追擊地表上的螞蟻
     let target = null;
     let minDist = CONFIG.ENEMY.aggroRange;
     for (const ant of ants) {
+      if (ant.y > CONFIG.SURFACE_Y) continue;
       const d = Math.hypot(ant.x - e.x, ant.y - e.y);
       if (d < minDist) {
         minDist = d;
@@ -60,13 +59,18 @@ export function updateEnemies(state) {
       e.y += Math.sin(e.angle) * speed;
     }
 
+    // 限制在地表範圍內
     if (e.x < 12 || e.x > CONFIG.WIDTH - 12) {
       e.angle = Math.PI - e.angle;
       e.x = Math.max(12, Math.min(CONFIG.WIDTH - 12, e.x));
     }
-    if (e.y < 12 || e.y > CONFIG.HEIGHT - 12) {
-      e.angle = -e.angle;
-      e.y = Math.max(12, Math.min(CONFIG.HEIGHT - 12, e.y));
+    if (e.y < 12) {
+      e.angle = Math.abs(e.angle);
+      e.y = 12;
+    }
+    if (e.y > CONFIG.SURFACE_Y - 8) {
+      e.angle = -Math.abs(e.angle);
+      e.y = CONFIG.SURFACE_Y - 8;
     }
   }
 }

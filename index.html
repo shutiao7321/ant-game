@@ -3,13 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Ant Game - Ecosystem & Combat</title>
+  <title>Ant Game - Surface & Underground</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <div class="hud">
     <span>工蟻：<strong id="workerCount">0</strong></span>
     <span>兵蟻：<strong id="soldierCount" class="danger-text">0</strong></span>
+    <span>卵：<strong id="eggCount" class="egg-text">0</strong></span>
     <span>敵蟲：<strong id="enemyCount" class="purple-text">0</strong></span>
     <span>巢穴存糧：<strong id="foodStored">0</strong></span>
     <span>場上食物：<strong id="foodRemain">0</strong></span>
@@ -43,7 +44,7 @@
   </div>
 
   <canvas id="sim" width="800" height="500"></canvas>
-  <div class="hint">💡 左鍵點擊畫布：空投食物（+60）｜存糧每滿 10 糧會消耗並孵化新螞蟻</div>
+  <div class="hint">💡 上半部地表覓食作戰、下半部地底挖洞築巢與產卵孵化｜左鍵點擊畫布空投食物（+60）</div>
 
   <script type="module" src="./js/main.js"></script>
 </body>
