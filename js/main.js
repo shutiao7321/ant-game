@@ -30,6 +30,7 @@ const state = {
   chambers: [],
   dug: null,
   pheromone: null,
+  homePheromone: null,
   onEnemyKilled(x, y, amount) {
     spawnFood(x, y, amount, "#f43f5e");
   },
@@ -82,6 +83,7 @@ function initSim() {
   state.chambers = [{ x: CONFIG.NEST.x, y: CONFIG.SURFACE_Y + 80 }];
   state.dug = new Uint8Array(COLS * ROWS);
   state.pheromone = new Float32Array(COLS * ROWS);
+  state.homePheromone = new Float32Array(COLS * ROWS);
   state.ants = [];
 
   carveInitialShaft(CONFIG.NEST.x, CONFIG.SURFACE_Y, CONFIG.SURFACE_Y + 80, 2);
@@ -126,6 +128,11 @@ function update() {
     if (state.pheromone[i] < 0.005) state.pheromone[i] = 0;
   }
 
+  for (let i = 0; i < state.homePheromone.length; i++) {
+    state.homePheromone[i] *= 0.994;
+    if (state.homePheromone[i] < 0.005) state.homePheromone[i] = 0;
+  }
+
   updateEggs(state);
   updateAnts(state);
   updateEnemies(state);
@@ -145,7 +152,7 @@ function draw() {
   ctx.fillStyle = soilGrad;
   ctx.fillRect(0, CONFIG.SURFACE_Y, CONFIG.WIDTH, CONFIG.HEIGHT - CONFIG.SURFACE_Y);
 
-  // 畫圓潤的地下通道（用重疊圓點比方格更自然）
+  // 畫圓潤的地下通道
   ctx.fillStyle = "#110b07";
   for (let gy = 0; gy < ROWS; gy++) {
     const py = gy * CONFIG.CELL + CONFIG.CELL * 0.5;
@@ -176,7 +183,7 @@ function draw() {
   ctx.lineTo(CONFIG.WIDTH, CONFIG.SURFACE_Y);
   ctx.stroke();
 
-  // 地表費洛蒙
+  // 地表食物費洛蒙
   for (let gy = 0; gy < ROWS; gy++) {
     const py = gy * CONFIG.CELL;
     if (py >= CONFIG.SURFACE_Y) continue;
