@@ -13,6 +13,7 @@ export function createAnt(x, y, role = "worker") {
     digging: false,
     digTask: null,
     digCooldown: 300,
+    stuckFrames: 0,
     wobblePhase: Math.random() * Math.PI * 2,
     lastNestDist: Infinity,
     trailEndX: null,
@@ -66,9 +67,9 @@ function getBlockNestPlan(state) {
   state.chambers = [];
 
   const blockCount = 6 + Math.floor(Math.random() * 5); // 6 ~ 10 個巢穴
-  const chamberRadiusCells = 7; // 適中大小，不巨大也不糊成一團
+  const chamberRadiusCells = 7;
   const chamberRadiusPx = chamberRadiusCells * CONFIG.CELL;
-  const wallGapPx = 32; // 巢穴之間保留足夠土牆，嚴格不可重疊
+  const wallGapPx = 32;
   const minSpacing = chamberRadiusPx * 2 + wallGapPx;
 
   const minX = 80;
@@ -124,7 +125,6 @@ function getBlockNestPlan(state) {
   const tunnels = [];
   const usedPairs = new Set();
 
-  // 1. 先用 Prim 連通所有巢穴（共 N-1 條通道）
   while (connected.size < blocks.length) {
     let bestA = -1;
     let bestB = -1;
@@ -150,6 +150,8 @@ function getBlockNestPlan(state) {
     connected.add(bestB);
 
     tunnels.push({
+      fromId: blocks[bestA].id,
+      toId: blocks[bestB].id,
       fromX: blocks[bestA].x,
       fromY: blocks[bestA].y,
       toX: blocks[bestB].x,
@@ -159,7 +161,6 @@ function getBlockNestPlan(state) {
     });
   }
 
-  // 2. 隨機加一些額外通道，使總通道數落在 (N-1) 到所有相鄰可能通道之間
   const extraCandidates = [];
   for (let i = 0; i < blocks.length; i++) {
     for (let j = i + 1; j < blocks.length; j++) {
@@ -179,6 +180,8 @@ function getBlockNestPlan(state) {
     if (Math.random() < 0.6) {
       usedPairs.add(cand.pairKey);
       tunnels.push({
+        fromId: blocks[cand.i].id,
+        toId: blocks[cand.j].id,
         fromX: blocks[cand.i].x,
         fromY: blocks[cand.i].y,
         toX: blocks[cand.j].x,
@@ -189,7 +192,6 @@ function getBlockNestPlan(state) {
     }
   }
 
-  // 挑最靠近地表巢穴的巢穴接上主入口通道
   let entryBlock = blocks[0];
   let bestEntryDist = Infinity;
   for (const b of blocks) {
@@ -205,13 +207,12 @@ function getBlockNestPlan(state) {
     fromY: CONFIG.SURFACE_Y + 4,
     toX: entryBlock.x,
     toY: entryBlock.y,
+    toId: entryBlock.id,
     radiusCells: 1,
-    carved: false,
+    carved: true,
   };
 
-  // 開局只打通主入口通道與入口巢穴的小起點
   carveSegment(state, entranceTunnel.fromX, entranceTunnel.fromY, entranceTunnel.toX, entranceTunnel.toY, 1);
-  entranceTunnel.carved = true;
   carveCircle(state, entryBlock.x, entryBlock.y, 3);
   entryBlock.carvedRadius = 3;
   entryBlock.carved = true;
@@ -221,24 +222,33 @@ function getBlockNestPlan(state) {
   return state._blockPlan;
 }
 
+// 只能挑「起點已經挖通」的通道，或「已經挖通但還沒挖滿半徑」的巢穴，避免穿牆瞬移
 function pickNextDigTask(state) {
   const plan = getBlockNestPlan(state);
 
-  const nextTunnel = plan.tunnels.find((t) => !t.carved);
+  const nextTunnel = plan.tunnels.find((t) => {
+    if (t.carved) return false;
+    const fromBlk = plan.blocks[t.fromId];
+    const toBlk = plan.blocks[t.toId];
+    return (fromBlk && fromBlk.carved) || (toBlk && toBlk.carved);
+  });
+
   if (nextTunnel) {
+    const fromBlk = plan.blocks[nextTunnel.fromId];
+    const toBlk = plan.blocks[nextTunnel.toId];
+    const startFromA = fromBlk && fromBlk.carved;
     return {
       kind: "tunnel",
-      fromX: nextTunnel.fromX,
-      fromY: nextTunnel.fromY,
-      toX: nextTunnel.toX,
-      toY: nextTunnel.toY,
+      fromX: startFromA ? nextTunnel.fromX : nextTunnel.toX,
+      fromY: startFromA ? nextTunnel.fromY : nextTunnel.toY,
+      toX: startFromA ? nextTunnel.toX : nextTunnel.fromX,
+      toY: startFromA ? nextTunnel.toY : nextTunnel.fromY,
       radiusCells: nextTunnel.radiusCells,
       ref: nextTunnel,
     };
   }
 
-  // 逐步擴展尚未挖滿半徑的巢穴，避免一次炸出整顆
-  const growingBlock = plan.blocks.find((b) => b.carvedRadius < b.radiusCells);
+  const growingBlock = plan.blocks.find((b) => b.carved && b.carvedRadius < b.radiusCells);
   if (growingBlock) {
     const nextR = Math.min(growingBlock.radiusCells, growingBlock.carvedRadius + 2);
     return {
@@ -252,19 +262,20 @@ function pickNextDigTask(state) {
     };
   }
 
-  const nextBlock = plan.blocks.find((b) => !b.carved);
-  if (nextBlock) {
-    return {
-      kind: "block",
-      fromX: nextBlock.x,
-      fromY: nextBlock.y,
-      toX: nextBlock.x,
-      toY: nextBlock.y,
-      targetRadius: 2,
-      ref: nextBlock,
-    };
-  }
+  return null;
+}
 
+// 尋找可走（已挖通）的方向，避免撞牆原地打轉
+function findWalkableAngle(state, ant, preferredAngle, speed) {
+  const offsets = [0, 0.35, -0.35, 0.7, -0.7, 1.15, -1.15, 1.65, -1.65, Math.PI];
+  for (const off of offsets) {
+    const candidate = preferredAngle + off;
+    const nx = ant.x + Math.cos(candidate) * speed;
+    const ny = ant.y + Math.sin(candidate) * speed;
+    if (isDugAt(state, nx, ny)) {
+      return candidate;
+    }
+  }
   return null;
 }
 
@@ -438,6 +449,23 @@ function normalizeAngleDiff(target, current) {
 function updateWorker(ant, state, idx) {
   const { nest, foods, pheromone, cols, rows, soldierRatio, ants, eggs } = state;
 
+  // 若工蟻意外掉入未挖通的土塊內，直接拉回最近的已挖通區塊或巢穴，避免卡死
+  if (ant.y >= CONFIG.SURFACE_Y && !isDugAt(state, ant.x, ant.y) && !ant.digging) {
+    const plan = getBlockNestPlan(state);
+    const carved = plan.blocks.filter((b) => b.carved);
+    if (carved.length > 0) {
+      const nearest = carved.reduce((best, b) =>
+        Math.hypot(b.x - ant.x, b.y - ant.y) < Math.hypot(best.x - ant.x, best.y - ant.y) ? b : best
+      );
+      ant.x = nearest.x;
+      ant.y = nearest.y;
+    } else {
+      ant.x = nest.x;
+      ant.y = CONFIG.SURFACE_Y - 6;
+    }
+    return;
+  }
+
   if (ant.digging && ant.digTask) {
     const task = ant.digTask;
     const dx = task.toX - ant.x;
@@ -445,7 +473,6 @@ function updateWorker(ant, state, idx) {
     const dist = Math.hypot(dx, dy);
     ant.angle = Math.atan2(dy, dx);
 
-    // 放慢挖洞推進速度，讓巢穴逐步開鑿而不是瞬間蹦出來
     const digSpeed = CONFIG.WORKER.speedEmpty * 0.22;
     ant.x += Math.cos(ant.angle) * digSpeed;
     ant.y += Math.sin(ant.angle) * digSpeed;
@@ -479,73 +506,75 @@ function updateWorker(ant, state, idx) {
   const gy = Math.max(0, Math.min(rows - 1, Math.floor(ant.y / CONFIG.CELL)));
 
   if (!ant.hasFood) {
-    let nearFood = null;
-    let bestNearDist = Infinity;
-    for (const f of foods) {
-      if (f.amount <= 0) continue;
-      const d = Math.hypot(f.x - ant.x, f.y - ant.y);
-      const twoRadius = getFoodRadius(f) * 2;
-      if (d <= twoRadius && d < bestNearDist) {
-        bestNearDist = d;
-        nearFood = f;
+    // 在地底時優先往地表出口方向爬，避免滯留地底卡住
+    if (ant.y >= CONFIG.SURFACE_Y) {
+      const toExitAngle = Math.atan2(CONFIG.SURFACE_Y - 8 - ant.y, nest.x - ant.x);
+      ant.angle += normalizeAngleDiff(toExitAngle, ant.angle) * 0.55;
+    } else {
+      let nearFood = null;
+      let bestNearDist = Infinity;
+      for (const f of foods) {
+        if (f.amount <= 0) continue;
+        const d = Math.hypot(f.x - ant.x, f.y - ant.y);
+        const twoRadius = getFoodRadius(f) * 2;
+        if (d <= twoRadius && d < bestNearDist) {
+          bestNearDist = d;
+          nearFood = f;
+        }
       }
-    }
 
-    if (nearFood) {
-      ant.trailEndX = null;
-      ant.trailEndY = null;
-      ant.randomWalkTimer = 0;
-      const toFoodAngle = Math.atan2(nearFood.y - ant.y, nearFood.x - ant.x);
-      ant.angle += normalizeAngleDiff(toFoodAngle, ant.angle) * 0.75;
-    } else if (ant.trailEndX !== null && ant.trailEndY !== null) {
-      const dEnd = Math.hypot(ant.trailEndX - ant.x, ant.trailEndY - ant.y);
-      if (dEnd <= 6) {
+      if (nearFood) {
         ant.trailEndX = null;
         ant.trailEndY = null;
-        ant.randomWalkTimer = 45;
-        ant.angle += (Math.random() - 0.5) * Math.PI * 1.2;
+        ant.randomWalkTimer = 0;
+        const toFoodAngle = Math.atan2(nearFood.y - ant.y, nearFood.x - ant.x);
+        ant.angle += normalizeAngleDiff(toFoodAngle, ant.angle) * 0.75;
+      } else if (ant.trailEndX !== null && ant.trailEndY !== null) {
+        const dEnd = Math.hypot(ant.trailEndX - ant.x, ant.trailEndY - ant.y);
+        if (dEnd <= 6) {
+          ant.trailEndX = null;
+          ant.trailEndY = null;
+          ant.randomWalkTimer = 45;
+          ant.angle += (Math.random() - 0.5) * Math.PI * 1.2;
+        } else {
+          const toEnd = Math.atan2(ant.trailEndY - ant.y, ant.trailEndX - ant.x);
+          ant.angle += normalizeAngleDiff(toEnd, ant.angle) * 0.55;
+        }
+      } else if (ant.randomWalkTimer > 0) {
+        ant.angle += Math.sin(ant.wobblePhase) * 0.25 + (Math.random() - 0.5) * 0.85;
       } else {
-        const toEnd = Math.atan2(ant.trailEndY - ant.y, ant.trailEndX - ant.x);
-        ant.angle += normalizeAngleDiff(toEnd, ant.angle) * 0.55;
-      }
-    } else if (ant.randomWalkTimer > 0) {
-      ant.angle += Math.sin(ant.wobblePhase) * 0.25 + (Math.random() - 0.5) * 0.85;
-    } else {
-      const trace = traceConnectedFoodPheromone(ant, state, idx);
-      if (trace.connectedToFood && trace.targetFood) {
-        const toFoodAngle = Math.atan2(trace.targetFood.y - ant.y, trace.targetFood.x - ant.x);
-        ant.angle += normalizeAngleDiff(toFoodAngle, ant.angle) * 0.48 + (Math.random() - 0.5) * 0.16;
-      } else if (trace.endX !== null && trace.endY !== null) {
-        ant.trailEndX = trace.endX;
-        ant.trailEndY = trace.endY;
-        const toEnd = Math.atan2(trace.endY - ant.y, trace.endX - ant.x);
-        ant.angle += normalizeAngleDiff(toEnd, ant.angle) * 0.5;
-      } else {
-        let sepX = 0;
-        let sepY = 0;
-        let nearCount = 0;
-        for (let i = 0; i < ants.length; i += 2) {
-          const other = ants[i];
-          if (other === ant || other.hasFood || other.role !== "worker") continue;
-          const dx = ant.x - other.x;
-          const dy = ant.y - other.y;
-          const d = Math.hypot(dx, dy);
-          if (d > 0.1 && d < 18) {
-            sepX += dx / d;
-            sepY += dy / d;
-            nearCount += 1;
+        const trace = traceConnectedFoodPheromone(ant, state, idx);
+        if (trace.connectedToFood && trace.targetFood) {
+          const toFoodAngle = Math.atan2(trace.targetFood.y - ant.y, trace.targetFood.x - ant.x);
+          ant.angle += normalizeAngleDiff(toFoodAngle, ant.angle) * 0.48 + (Math.random() - 0.5) * 0.16;
+        } else if (trace.endX !== null && trace.endY !== null) {
+          ant.trailEndX = trace.endX;
+          ant.trailEndY = trace.endY;
+          const toEnd = Math.atan2(trace.endY - ant.y, trace.endX - ant.x);
+          ant.angle += normalizeAngleDiff(toEnd, ant.angle) * 0.5;
+        } else {
+          let sepX = 0;
+          let sepY = 0;
+          let nearCount = 0;
+          for (let i = 0; i < ants.length; i += 2) {
+            const other = ants[i];
+            if (other === ant || other.hasFood || other.role !== "worker") continue;
+            const dx = ant.x - other.x;
+            const dy = ant.y - other.y;
+            const d = Math.hypot(dx, dy);
+            if (d > 0.1 && d < 18) {
+              sepX += dx / d;
+              sepY += dy / d;
+              nearCount += 1;
+            }
+          }
+          ant.angle += Math.sin(ant.wobblePhase) * 0.18 + (Math.random() - 0.5) * 0.65;
+          if (nearCount > 2) {
+            const awayAngle = Math.atan2(sepY, sepX);
+            ant.angle += normalizeAngleDiff(awayAngle, ant.angle) * 0.2;
           }
         }
-        ant.angle += Math.sin(ant.wobblePhase) * 0.18 + (Math.random() - 0.5) * 0.65;
-        if (nearCount > 2) {
-          const awayAngle = Math.atan2(sepY, sepX);
-          ant.angle += normalizeAngleDiff(awayAngle, ant.angle) * 0.2;
-        }
       }
-    }
-
-    if (ant.y > CONFIG.SURFACE_Y + 12 && Math.random() < 0.14) {
-      ant.angle = -Math.PI / 2 + (Math.random() - 0.5) * 0.7;
     }
   } else {
     const currentDist = Math.hypot(ant.x - nest.x, ant.y - nest.y);
@@ -570,14 +599,39 @@ function updateWorker(ant, state, idx) {
   }
 
   const speed = ant.hasFood ? CONFIG.WORKER.speedCarry : CONFIG.WORKER.speedEmpty;
-  const nextX = ant.x + Math.cos(ant.angle) * speed;
-  const nextY = ant.y + Math.sin(ant.angle) * speed;
+  let nextX = ant.x + Math.cos(ant.angle) * speed;
+  let nextY = ant.y + Math.sin(ant.angle) * speed;
 
   if (nextY >= CONFIG.SURFACE_Y && !isDugAt(state, nextX, nextY)) {
-    ant.angle += (Math.random() < 0.5 ? 1 : -1) * (Math.PI * 0.65);
+    const fallbackAngle = findWalkableAngle(state, ant, ant.angle, speed);
+    if (fallbackAngle !== null) {
+      ant.angle = fallbackAngle;
+      ant.x += Math.cos(ant.angle) * speed;
+      ant.y += Math.sin(ant.angle) * speed;
+      ant.stuckFrames = 0;
+    } else {
+      ant.stuckFrames += 1;
+      // 若連續卡住超過 45 幀，直接傳回最近已挖通區塊或地表巢穴解套
+      if (ant.stuckFrames > 45) {
+        const plan = getBlockNestPlan(state);
+        const carved = plan.blocks.filter((b) => b.carved);
+        if (carved.length > 0) {
+          const nearest = carved.reduce((best, b) =>
+            Math.hypot(b.x - ant.x, b.y - ant.y) < Math.hypot(best.x - ant.x, best.y - ant.y) ? b : best
+          );
+          ant.x = nearest.x;
+          ant.y = nearest.y;
+        } else {
+          ant.x = nest.x;
+          ant.y = CONFIG.SURFACE_Y - 6;
+        }
+        ant.stuckFrames = 0;
+      }
+    }
     return;
   }
 
+  ant.stuckFrames = 0;
   ant.x = nextX;
   ant.y = nextY;
 
@@ -610,12 +664,10 @@ function updateWorker(ant, state, idx) {
       spawnEgg(state, role);
     }
 
-    // 降低接挖洞任務的機率，讓巢穴慢慢成型
-    if (ant.digCooldown === 0 && Math.random() < 0.16) {
+    // 只在工蟻本身已在「已挖通區域」時才接挖洞任務，且不瞬移到未挖通土裡
+    if (ant.digCooldown === 0 && Math.random() < 0.16 && isDugAt(state, ant.x, ant.y)) {
       const task = pickNextDigTask(state);
       if (task) {
-        ant.x = task.fromX;
-        ant.y = task.fromY;
         ant.digging = true;
         ant.digTask = task;
       }
@@ -640,24 +692,16 @@ function updateSoldier(ant, state) {
   if (ant.y >= CONFIG.SURFACE_Y) {
     const exitX = nest.x;
     const exitY = CONFIG.SURFACE_Y - 10;
-    ant.angle = Math.atan2(exitY - ant.y, exitX - ant.x);
+    const toExit = Math.atan2(exitY - ant.y, exitX - ant.x);
     const upSpeed = CONFIG.SOLDIER.speed * 0.85;
-    let nx = ant.x + Math.cos(ant.angle) * upSpeed;
-    let ny = ant.y + Math.sin(ant.angle) * upSpeed;
-
-    if (!isDugAt(state, nx, ny)) {
-      const toShaftX = Math.sign(nest.x - ant.x) * 0.35;
-      ant.angle = -Math.PI / 2 + toShaftX;
-      nx = ant.x + Math.cos(ant.angle) * upSpeed;
-      ny = ant.y + Math.sin(ant.angle) * upSpeed;
-      if (!isDugAt(state, nx, ny)) {
-        ant.y = Math.max(CONFIG.SURFACE_Y - 6, ant.y - upSpeed);
-        return;
-      }
+    const walkable = findWalkableAngle(state, ant, toExit, upSpeed);
+    if (walkable !== null) {
+      ant.angle = walkable;
+      ant.x += Math.cos(ant.angle) * upSpeed;
+      ant.y += Math.sin(ant.angle) * upSpeed;
+    } else {
+      ant.y = Math.max(CONFIG.SURFACE_Y - 6, ant.y - upSpeed);
     }
-
-    ant.x = nx;
-    ant.y = ny;
     return;
   }
 
