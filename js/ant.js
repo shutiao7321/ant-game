@@ -11,11 +11,7 @@ export function createAnt(x, y, role = "worker") {
     angle: Math.random() * Math.PI * 2,
     hasFood: false,
     digging: false,
-    digTargetX: 0,
-    digTargetY: 0,
-    digRadiusCells: 2,
-    digIsChamber: false,
-    digNodeRef: null,
+    digTask: null,
     digCooldown: 90,
     wobblePhase: Math.random() * Math.PI * 2,
     lastNestDist: Infinity,
@@ -33,7 +29,7 @@ export function isDugAt(state, x, y) {
   return state.dug[gy * state.cols + gx] === 1;
 }
 
-export function carveCircle(state, x, y, radiusCells = 1) {
+export function carveCircle(state, x, y, radiusCells = 2) {
   const gxCenter = Math.floor(x / CONFIG.CELL);
   const gyCenter = Math.floor(y / CONFIG.CELL);
   const rSq = radiusCells * radiusCells;
@@ -63,51 +59,157 @@ export function carveSegment(state, x1, y1, x2, y2, radiusCells = 1) {
   }
 }
 
-// 規劃清楚分明的巢狀結構：中央主豎道 + 左右分叉 + 間隔足夠的獨立巢室
-function getNestStructureNodes(state) {
-  if (!state._nestNodes) {
-    const nestX = CONFIG.NEST.x;
-    const topY = CONFIG.SURFACE_Y + 34;
-    const bottomY = CONFIG.HEIGHT - 42;
-    const usableH = Math.max(120, bottomY - topY);
+// 建立 6~10 個區塊與區塊間唯一通道（Prim 最小生成樹 + 地表入口）
+function getBlockNestPlan(state) {
+  if (state._blockPlan) return state._blockPlan;
 
-    const y1 = topY + usableH * 0.25;
-    const y2 = topY + usableH * 0.58;
-    const y3 = topY + usableH * 0.88;
+  const blockCount = 6 + Math.floor(Math.random() * 5); // 6 ~ 10 個區塊
+  const minSpacing = 74;
+  const minX = 65;
+  const maxX = CONFIG.WIDTH - 65;
+  const minY = CONFIG.SURFACE_Y + 36;
+  const maxY = CONFIG.HEIGHT - 38;
 
-    const nodes = [
-      // 第 1 層：主豎道下方左右兩側巢室
-      { id: "n1_l", tier: 1, x: nestX - 70, y: y1, hubX: nestX, hubY: y1, carved: false },
-      { id: "n1_r", tier: 1, x: nestX + 70, y: y1, hubX: nestX, hubY: y1, carved: false },
-      // 第 2 層：較寬分支上的巢室
-      { id: "n2_l", tier: 2, x: nestX - 135, y: y2, hubX: nestX, hubY: y2, carved: false },
-      { id: "n2_c", tier: 2, x: nestX, y: y2 + 12, hubX: nestX, hubY: y2, carved: false },
-      { id: "n2_r", tier: 2, x: nestX + 135, y: y2, hubX: nestX, hubY: y2, carved: false },
-      // 第 3 層：深層巢室
-      { id: "n3_l", tier: 3, x: nestX - 95, y: Math.min(bottomY, y3), hubX: nestX, hubY: Math.min(bottomY, y3), carved: false },
-      { id: "n3_r", tier: 3, x: Math.min(CONFIG.WIDTH - 45, nestX + 95), y: Math.min(bottomY, y3), hubX: nestX, hubY: Math.min(bottomY, y3), carved: false },
-    ];
+  const blocks = [];
+  let attempts = 0;
+  while (blocks.length < blockCount && attempts < 1200) {
+    attempts += 1;
+    const bx = minX + Math.random() * (maxX - minX);
+    const by = minY + Math.random() * (maxY - minY);
 
-    state._nestNodes = nodes;
+    let tooClose = false;
+    for (const b of blocks) {
+      if (Math.hypot(b.x - bx, b.y - by) < minSpacing) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (!tooClose) {
+      blocks.push({
+        id: blocks.length,
+        x: bx,
+        y: by,
+        radiusCells: 2,
+        carved: false,
+      });
+    }
   }
-  return state._nestNodes;
+
+  // 若空間受限沒湊滿 6 個，放寬間距補齊至少 6 個
+  let fallbackGuard = 0;
+  while (blocks.length < 6 && fallbackGuard < 400) {
+    fallbackGuard += 1;
+    const bx = minX + Math.random() * (maxX - minX);
+    const by = minY + Math.random() * (maxY - minY);
+    if (blocks.every((b) => Math.hypot(b.x - bx, b.y - by) >= 48)) {
+      blocks.push({
+        id: blocks.length,
+        x: bx,
+        y: by,
+        radiusCells: 2,
+        carved: false,
+      });
+    }
+  }
+
+  // 用 Prim 算法串接區塊，保證任意兩區塊間最多只有一條通道
+  const connected = new Set([0]);
+  const tunnels = [];
+  const usedPairs = new Set();
+
+  while (connected.size < blocks.length) {
+    let bestA = -1;
+    let bestB = -1;
+    let bestDist = Infinity;
+
+    for (const aIdx of connected) {
+      for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+        if (connected.has(bIdx)) continue;
+        const pairKey = `${Math.min(aIdx, bIdx)}-${Math.max(aIdx, bIdx)}`;
+        if (usedPairs.has(pairKey)) continue;
+        const d = Math.hypot(blocks[aIdx].x - blocks[bIdx].x, blocks[aIdx].y - blocks[bIdx].y);
+        if (d < bestDist) {
+          bestDist = d;
+          bestA = aIdx;
+          bestB = bIdx;
+        }
+      }
+    }
+
+    if (bestA === -1 || bestB === -1) break;
+    const pairKey = `${Math.min(bestA, bestB)}-${Math.max(bestA, bestB)}`;
+    usedPairs.add(pairKey);
+    connected.add(bestB);
+
+    tunnels.push({
+      fromX: blocks[bestA].x,
+      fromY: blocks[bestA].y,
+      toX: blocks[bestB].x,
+      toY: blocks[bestB].y,
+      radiusCells: 1,
+      carved: false,
+    });
+  }
+
+  // 挑最靠近地表巢穴的區塊接上主入口通道
+  let entryBlock = blocks[0];
+  let bestEntryDist = Infinity;
+  for (const b of blocks) {
+    const d = Math.hypot(b.x - CONFIG.NEST.x, b.y - CONFIG.SURFACE_Y);
+    if (d < bestEntryDist) {
+      bestEntryDist = d;
+      entryBlock = b;
+    }
+  }
+
+  const entranceTunnel = {
+    fromX: CONFIG.NEST.x,
+    fromY: CONFIG.SURFACE_Y + 4,
+    toX: entryBlock.x,
+    toY: entryBlock.y,
+    radiusCells: 1,
+    carved: false,
+  };
+
+  // 先挖主入口通道與首個入口區塊，其餘由工蟻逐步挖開
+  carveSegment(state, entranceTunnel.fromX, entranceTunnel.fromY, entranceTunnel.toX, entranceTunnel.toY, 1);
+  entranceTunnel.carved = true;
+  carveCircle(state, entryBlock.x, entryBlock.y, entryBlock.radiusCells);
+  entryBlock.carved = true;
+
+  state.chambers = [{ x: entryBlock.x, y: entryBlock.y }];
+  state._blockPlan = { blocks, tunnels, entranceTunnel };
+  return state._blockPlan;
 }
 
-function pickStructuredDigTask(state) {
-  const nodes = getNestStructureNodes(state);
-  const uncarved = nodes.filter((n) => !n.carved);
+function pickNextDigTask(state) {
+  const plan = getBlockNestPlan(state);
 
-  if (uncarved.length > 0) {
-    uncarved.sort((a, b) => a.tier - b.tier);
-    const chosen = uncarved[0];
+  // 優先挖尚未挖通的通道
+  const nextTunnel = plan.tunnels.find((t) => !t.carved);
+  if (nextTunnel) {
     return {
-      fromX: chosen.hubX,
-      fromY: chosen.hubY,
-      tx: chosen.x,
-      ty: chosen.y,
-      radiusCells: 2,
-      isChamber: true,
-      nodeRef: chosen,
+      kind: "tunnel",
+      fromX: nextTunnel.fromX,
+      fromY: nextTunnel.fromY,
+      toX: nextTunnel.toX,
+      toY: nextTunnel.toY,
+      radiusCells: nextTunnel.radiusCells,
+      ref: nextTunnel,
+    };
+  }
+
+  // 再挖尚未挖開的區塊
+  const nextBlock = plan.blocks.find((b) => !b.carved);
+  if (nextBlock) {
+    return {
+      kind: "block",
+      fromX: nextBlock.x,
+      fromY: nextBlock.y,
+      toX: nextBlock.x,
+      toY: nextBlock.y,
+      radiusCells: nextBlock.radiusCells,
+      ref: nextBlock,
     };
   }
 
@@ -115,14 +217,14 @@ function pickStructuredDigTask(state) {
 }
 
 export function spawnEgg(state, role) {
-  // 只在已挖出的巢室中心生成卵
-  const chamberPool = state.chambers.filter((ch) => isDugAt(state, ch.x, ch.y));
-  if (chamberPool.length === 0) return;
+  const plan = getBlockNestPlan(state);
+  const carvedBlocks = plan.blocks.filter((b) => b.carved);
+  if (carvedBlocks.length === 0) return;
 
-  const ch = chamberPool[Math.floor(Math.random() * chamberPool.length)];
+  const blk = carvedBlocks[Math.floor(Math.random() * carvedBlocks.length)];
   state.eggs.push({
-    x: ch.x,
-    y: ch.y,
+    x: blk.x,
+    y: blk.y,
     role,
     timerFrames: Math.round(CONFIG.NEST.eggHatchSec * CONFIG.FPS),
     maxFrames: Math.round(CONFIG.NEST.eggHatchSec * CONFIG.FPS),
@@ -280,33 +382,32 @@ function normalizeAngleDiff(target, current) {
 function updateWorker(ant, state, idx) {
   const { nest, foods, pheromone, cols, rows, soldierRatio, ants, eggs } = state;
 
-  if (ant.digging) {
-    const dx = ant.digTargetX - ant.x;
-    const dy = ant.digTargetY - ant.y;
+  if (ant.digging && ant.digTask) {
+    const task = ant.digTask;
+    const dx = task.toX - ant.x;
+    const dy = task.toY - ant.y;
     const dist = Math.hypot(dx, dy);
     ant.angle = Math.atan2(dy, dx);
 
-    const digSpeed = CONFIG.WORKER.speedEmpty * 0.65;
+    const digSpeed = CONFIG.WORKER.speedEmpty * 0.7;
     ant.x += Math.cos(ant.angle) * digSpeed;
     ant.y += Math.sin(ant.angle) * digSpeed;
 
     if (ant.y >= CONFIG.SURFACE_Y) {
-      carveCircle(state, ant.x, ant.y, 1);
+      carveCircle(state, ant.x, ant.y, task.radiusCells);
     }
 
-    if (dist < 7) {
+    if (dist <= 6) {
       if (ant.y >= CONFIG.SURFACE_Y) {
-        carveCircle(state, ant.x, ant.y, ant.digRadiusCells);
-        if (ant.digIsChamber) {
-          state.chambers.push({ x: ant.digTargetX, y: ant.digTargetY });
-        }
-        if (ant.digNodeRef) {
-          ant.digNodeRef.carved = true;
+        carveCircle(state, task.toX, task.toY, task.radiusCells);
+        task.ref.carved = true;
+        if (task.kind === "block") {
+          state.chambers.push({ x: task.toX, y: task.toY });
         }
       }
       ant.digging = false;
-      ant.digNodeRef = null;
-      ant.digCooldown = 140;
+      ant.digTask = null;
+      ant.digCooldown = 120;
     }
     return;
   }
@@ -446,20 +547,13 @@ function updateWorker(ant, state, idx) {
       spawnEgg(state, role);
     }
 
-    if (ant.digCooldown === 0 && Math.random() < Math.max(CONFIG.WORKER.digChance, 0.35)) {
-      const task = pickStructuredDigTask(state);
+    if (ant.digCooldown === 0 && Math.random() < Math.max(CONFIG.WORKER.digChance, 0.45)) {
+      const task = pickNextDigTask(state);
       if (task) {
-        // 先把中央主豎道挖通到該層分叉點，再從分叉點往巢室挖
-        carveSegment(state, nest.x, CONFIG.SURFACE_Y + 6, task.fromX, task.fromY, 1);
-        carveSegment(state, task.fromX, task.fromY, task.tx, task.ty, 1);
         ant.x = task.fromX;
         ant.y = task.fromY;
         ant.digging = true;
-        ant.digTargetX = task.tx;
-        ant.digTargetY = task.ty;
-        ant.digRadiusCells = task.radiusCells;
-        ant.digIsChamber = task.isChamber;
-        ant.digNodeRef = task.nodeRef;
+        ant.digTask = task;
       }
     }
   }
