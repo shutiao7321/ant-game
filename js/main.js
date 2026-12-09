@@ -3,6 +3,8 @@ import { createAnt, spawnEgg, updateAnts, updateEggs } from "./ant.js";
 import { spawnEnemy, updateEnemies } from "./enemy.js";
 
 const canvas = document.getElementById("sim");
+canvas.width = CONFIG.WIDTH;
+canvas.height = CONFIG.HEIGHT;
 const ctx = canvas.getContext("2d");
 
 const COLS = Math.floor(CONFIG.WIDTH / CONFIG.CELL);
@@ -34,44 +36,55 @@ const state = {
 };
 
 function spawnFood(x, y, amount = 60, ringColor = "#4ade80") {
-  // 食物固定降在地表
   const safeY = Math.min(y, CONFIG.SURFACE_Y - 18);
   state.foods.push({ x, y: safeY, amount, isMeat: ringColor !== "#4ade80" });
   state.drops.push({ x, y: safeY, radius: 4, alpha: 0.95, color: ringColor });
 }
 
 function dropRandomFood() {
-  const margin = 50;
+  const margin = 55;
   let x, y;
   do {
     x = margin + Math.random() * (CONFIG.WIDTH - margin * 2);
     y = 35 + Math.random() * (CONFIG.SURFACE_Y - 75);
-  } while (Math.hypot(x - state.nest.x, y - state.nest.y) < 110);
+  } while (Math.hypot(x - state.nest.x, y - state.nest.y) < 120);
 
   spawnFood(x, y, 55 + Math.floor(Math.random() * 35));
+}
+
+function carveInitialShaft(x, startY, endY, radiusCells = 2) {
+  for (let y = startY; y <= endY; y += 3) {
+    const gxCenter = Math.floor(x / CONFIG.CELL);
+    const gyCenter = Math.floor(y / CONFIG.CELL);
+    for (let dy = -radiusCells; dy <= radiusCells; dy++) {
+      for (let dx = -radiusCells; dx <= radiusCells; dx++) {
+        if (dx * dx + dy * dy > radiusCells * radiusCells) continue;
+        const gx = gxCenter + dx;
+        const gy = gyCenter + dy;
+        if (gx >= 0 && gx < COLS && gy >= 0 && gy < ROWS) {
+          state.dug[gy * COLS + gx] = 1;
+        }
+      }
+    }
+  }
 }
 
 function initSim() {
   state.nest = { x: CONFIG.NEST.x, y: CONFIG.NEST.y, radius: CONFIG.NEST.radius, food: 0 };
   state.foods = [
-    { x: 620, y: 120, amount: 80, isMeat: false },
-    { x: 660, y: 215, amount: 80, isMeat: false },
-    { x: 480, y: 165, amount: 60, isMeat: false },
+    { x: 740, y: 130, amount: 80, isMeat: false },
+    { x: 800, y: 255, amount: 80, isMeat: false },
+    { x: 580, y: 195, amount: 60, isMeat: false },
   ];
   state.drops = [];
   state.enemies = [];
   state.eggs = [];
-  state.chambers = [{ x: CONFIG.NEST.x, y: CONFIG.SURFACE_Y + 65 }];
+  state.chambers = [{ x: CONFIG.NEST.x, y: CONFIG.SURFACE_Y + 80 }];
   state.dug = new Uint8Array(COLS * ROWS);
   state.pheromone = new Float32Array(COLS * ROWS);
   state.ants = [];
 
-  // 預先挖出主豎井與初始巢室
-  for (let y = CONFIG.SURFACE_Y; y <= CONFIG.SURFACE_Y + 65; y += 6) {
-    const gx = Math.floor(CONFIG.NEST.x / CONFIG.CELL);
-    const gy = Math.floor(y / CONFIG.CELL);
-    if (gy < ROWS) state.dug[gy * COLS + gx] = 1;
-  }
+  carveInitialShaft(CONFIG.NEST.x, CONFIG.SURFACE_Y, CONFIG.SURFACE_Y + 80, 2);
 
   state.dropTimerFrames = Math.round(state.dropIntervalSec * CONFIG.FPS);
   state.enemySpawnTimer = Math.round(9 * CONFIG.FPS);
@@ -125,22 +138,38 @@ function draw() {
   ctx.fillStyle = "#0e131b";
   ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.SURFACE_Y);
 
-  // 地底岩土層背景
-  ctx.fillStyle = "#241911";
+  // 地底岩土層漸層背景
+  const soilGrad = ctx.createLinearGradient(0, CONFIG.SURFACE_Y, 0, CONFIG.HEIGHT);
+  soilGrad.addColorStop(0, "#2b1e14");
+  soilGrad.addColorStop(1, "#1b120c");
+  ctx.fillStyle = soilGrad;
   ctx.fillRect(0, CONFIG.SURFACE_Y, CONFIG.WIDTH, CONFIG.HEIGHT - CONFIG.SURFACE_Y);
 
-  // 畫已挖開的地底通道與巢室
+  // 畫圓潤的地下通道（用重疊圓點比方格更自然）
+  ctx.fillStyle = "#110b07";
   for (let gy = 0; gy < ROWS; gy++) {
+    const py = gy * CONFIG.CELL + CONFIG.CELL * 0.5;
+    if (py < CONFIG.SURFACE_Y) continue;
     for (let gx = 0; gx < COLS; gx++) {
       if (state.dug[gy * COLS + gx] === 1) {
-        ctx.fillStyle = "#120c08";
-        ctx.fillRect(gx * CONFIG.CELL, gy * CONFIG.CELL, CONFIG.CELL, CONFIG.CELL);
+        const px = gx * CONFIG.CELL + CONFIG.CELL * 0.5;
+        ctx.beginPath();
+        ctx.arc(px, py, CONFIG.CELL * 0.95, 0, Math.PI * 2);
+        ctx.fill();
       }
     }
   }
 
+  // 畫圓潤的巢室空間
+  ctx.fillStyle = "#160f0a";
+  for (const ch of state.chambers) {
+    ctx.beginPath();
+    ctx.ellipse(ch.x, ch.y, 16, 11, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   // 地表與地底分界線
-  ctx.strokeStyle = "#5c4028";
+  ctx.strokeStyle = "#6e4d32";
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.moveTo(0, CONFIG.SURFACE_Y);
@@ -149,12 +178,13 @@ function draw() {
 
   // 地表費洛蒙
   for (let gy = 0; gy < ROWS; gy++) {
+    const py = gy * CONFIG.CELL;
+    if (py >= CONFIG.SURFACE_Y) continue;
     for (let gx = 0; gx < COLS; gx++) {
-      if (gy * CONFIG.CELL >= CONFIG.SURFACE_Y) continue;
       const p = state.pheromone[gy * COLS + gx];
       if (p > 0.01) {
         ctx.fillStyle = `rgba(96, 165, 250, ${p * 0.45})`;
-        ctx.fillRect(gx * CONFIG.CELL, gy * CONFIG.CELL, CONFIG.CELL, CONFIG.CELL);
+        ctx.fillRect(gx * CONFIG.CELL, py, CONFIG.CELL, CONFIG.CELL);
       }
     }
   }
@@ -194,7 +224,7 @@ function draw() {
     const progress = 1 - egg.timerFrames / egg.maxFrames;
     ctx.fillStyle = egg.role === "soldier" ? "#fca5a5" : "#fef08a";
     ctx.beginPath();
-    ctx.ellipse(egg.x, egg.y, 3.2 + progress * 1.2, 2.2 + progress * 0.8, 0, 0, Math.PI * 2);
+    ctx.ellipse(egg.x, egg.y, 3.4 + progress * 1.2, 2.3 + progress * 0.8, 0, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -311,7 +341,9 @@ document.getElementById("sliderSoldierRatio").addEventListener("input", (e) => {
 
 canvas.addEventListener("click", (e) => {
   const rect = canvas.getBoundingClientRect();
-  spawnFood(e.clientX - rect.left, e.clientY - rect.top, 60);
+  const scaleX = CONFIG.WIDTH / rect.width;
+  const scaleY = CONFIG.HEIGHT / rect.height;
+  spawnFood((e.clientX - rect.left) * scaleX, (e.clientY - rect.top) * scaleY, 60);
 });
 
 initSim();
