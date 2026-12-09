@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ant Game - Step 1</title>
+  <style>
+    body {
+      margin: 0;
+      background: #12151c;
+      color: #e6edf3;
+      font-family: sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 16px;
+      gap: 10px;
+    }
+    .hud {
+      display: flex;
+      gap: 20px;
+      font-size: 14px;
+    }
+    canvas {
+      border: 1px solid #2d3648;
+      background: #0b0d12;
+      border-radius: 6px;
+    }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <span>工蟻數量：<strong id="antCount">0</strong></span>
+    <span>巢穴存糧：<strong id="foodStored">0</strong></span>
+  </div>
+  <canvas id="sim" width="800" height="500"></canvas>
+
+  <script>
+    const canvas = document.getElementById("sim");
+    const ctx = canvas.getContext("2d");
+
+    const CELL = 8;
+    const COLS = Math.floor(canvas.width / CELL);
+    const ROWS = Math.floor(canvas.height / CELL);
+
+    const nest = { x: 110, y: canvas.height / 2, radius: 18, food: 0 };
+    const foods = [
+      { x: 620, y: 140, amount: 80 },
+      { x: 660, y: 340, amount: 80 },
+      { x: 520, y: 250, amount: 60 },
+    ];
+
+    let pheromone = new Float32Array(COLS * ROWS);
+
+    const ants = [];
+    for (let i = 0; i < 35; i++) {
+      ants.push({
+        x: nest.x,
+        y: nest.y,
+        angle: Math.random() * Math.PI * 2,
+        hasFood: false,
+      });
+    }
+
+    function idx(gx, gy) {
+      return gy * COLS + gx;
+    }
+
+    function update() {
+      for (let i = 0; i < pheromone.length; i++) {
+        pheromone[i] *= 0.992;
+        if (pheromone[i] < 0.005) pheromone[i] = 0;
+      }
+
+      for (const ant of ants) {
+        if (!ant.hasFood) {
+          let bestAngle = ant.angle;
+          let bestVal = 0.02;
+          for (let a = -0.9; a <= 0.9; a += 0.3) {
+            const checkAngle = ant.angle + a;
+            const nx = Math.max(0, Math.min(COLS - 1, Math.floor((ant.x + Math.cos(checkAngle) * 16) / CELL)));
+            const ny = Math.max(0, Math.min(ROWS - 1, Math.floor((ant.y + Math.sin(checkAngle) * 16) / CELL)));
+            const val = pheromone[idx(nx, ny)];
+            if (val > bestVal) {
+              bestVal = val;
+              bestAngle = checkAngle;
+            }
+          }
+
+          ant.angle = bestAngle + (Math.random() - 0.5) * 0.45;
+        } else {
+          const dx = nest.x - ant.x;
+          const dy = nest.y - ant.y;
+          const targetAngle = Math.atan2(dy, dx);
+          ant.angle = targetAngle + (Math.random() - 0.5) * 0.25;
+
+          const gx = Math.max(0, Math.min(COLS - 1, Math.floor(ant.x / CELL)));
+          const gy = Math.max(0, Math.min(ROWS - 1, Math.floor(ant.y / CELL)));
+          pheromone[idx(gx, gy)] = Math.min(1, pheromone[idx(gx, gy)] + 0.65);
+        }
+
+        const speed = ant.hasFood ? 1.8 : 2.1;
+        ant.x += Math.cos(ant.angle) * speed;
+        ant.y += Math.sin(ant.angle) * speed;
+
+        if (ant.x < 4 || ant.x > canvas.width - 4) {
+          ant.angle = Math.PI - ant.angle;
+          ant.x = Math.max(4, Math.min(canvas.width - 4, ant.x));
+        }
+        if (ant.y < 4 || ant.y > canvas.height - 4) {
+          ant.angle = -ant.angle;
+          ant.y = Math.max(4, Math.min(canvas.height - 4, ant.y));
+        }
+
+        if (!ant.hasFood) {
+          for (const f of foods) {
+            if (f.amount > 0 && Math.hypot(ant.x - f.x, ant.y - f.y) < 14) {
+              ant.hasFood = true;
+              f.amount -= 1;
+              ant.angle += Math.PI;
+              break;
+            }
+          }
+        } else if (Math.hypot(ant.x - nest.x, ant.y - nest.y) < nest.radius) {
+          ant.hasFood = false;
+          nest.food += 1;
+          ant.angle += Math.PI;
+
+          if (nest.food % 10 === 0 && ants.length < 180) {
+            ants.push({
+              x: nest.x,
+              y: nest.y,
+              angle: Math.random() * Math.PI * 2,
+              hasFood: false,
+            });
+          }
+        }
+      }
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      for (let gy = 0; gy < ROWS; gy++) {
+        for (let gx = 0; gx < COLS; gx++) {
+          const p = pheromone[idx(gx, gy)];
+          if (p > 0.01) {
+            ctx.fillStyle = `rgba(96, 165, 250, ${p * 0.45})`;
+            ctx.fillRect(gx * CELL, gy * CELL, CELL, CELL);
+          }
+        }
+      }
+
+      for (const f of foods) {
+        if (f.amount > 0) {
+          const r = 6 + Math.sqrt(f.amount) * 1.4;
+          ctx.fillStyle = "#4ade80";
+          ctx.beginPath();
+          ctx.arc(f.x, f.y, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      ctx.fillStyle = "#facc15";
+      ctx.beginPath();
+      ctx.arc(nest.x, nest.y, nest.radius, 0, Math.PI * 2);
+      ctx.fill();
+
+      for (const ant of ants) {
+        ctx.fillStyle = ant.hasFood ? "#fb923c" : "#f8fafc";
+        ctx.beginPath();
+        ctx.arc(ant.x, ant.y, 2.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      document.getElementById("antCount").textContent = ants.length;
+      document.getElementById("foodStored").textContent = nest.food;
+    }
+
+    function loop() {
+      update();
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    loop();
+  </script>
+</body>
+</html>
