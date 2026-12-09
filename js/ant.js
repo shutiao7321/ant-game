@@ -16,6 +16,9 @@ export function createAnt(x, y, role = "worker") {
     digCooldown: 0,
     wobblePhase: Math.random() * Math.PI * 2,
     lastNestDist: Infinity,
+    trailEndX: null,
+    trailEndY: null,
+    randomWalkTimer: 0,
   };
 }
 
@@ -119,6 +122,7 @@ export function updateAnts(state) {
     }
 
     if (ant.digCooldown > 0) ant.digCooldown -= 1;
+    if (ant.randomWalkTimer > 0) ant.randomWalkTimer -= 1;
     ant.wobblePhase += 0.14;
 
     if (ant.role === "soldier") {
@@ -142,20 +146,74 @@ export function updateAnts(state) {
   }
 }
 
-function senseGrid(grid, ant, cols, rows, idx) {
-  let bestAngle = ant.angle;
-  let bestVal = 0.02;
-  for (let a = -1.15; a <= 1.15; a += 0.38) {
-    const checkAngle = ant.angle + a;
-    const nx = Math.max(0, Math.min(cols - 1, Math.floor((ant.x + Math.cos(checkAngle) * 18) / CONFIG.CELL)));
-    const ny = Math.max(0, Math.min(rows - 1, Math.floor((ant.y + Math.sin(checkAngle) * 18) / CONFIG.CELL)));
-    const val = grid[idx(nx, ny)];
-    if (val > bestVal) {
-      bestVal = val;
-      bestAngle = checkAngle;
+function getFoodRadius(food) {
+  return 6 + Math.sqrt(Math.max(0, food.amount)) * 1.4;
+}
+
+// 檢查前方相連費洛蒙是否連接到剩餘食物；若中斷則回傳費洛蒙消失盡頭
+function traceConnectedFoodPheromone(ant, state, idx) {
+  const { pheromone, foods, cols, rows } = state;
+  const frontX = ant.x + Math.cos(ant.angle) * (CONFIG.CELL * 2);
+  const frontY = ant.y + Math.sin(ant.angle) * (CONFIG.CELL * 2);
+  const startGx = Math.floor(frontX / CONFIG.CELL);
+  const startGy = Math.floor(frontY / CONFIG.CELL);
+
+  if (
+    startGx < 0 || startGx >= cols ||
+    startGy < 0 || startGy >= rows ||
+    pheromone[idx(startGx, startGy)] <= 0.02
+  ) {
+    return { connectedToFood: false, targetFood: null, endX: null, endY: null };
+  }
+
+  const visited = new Uint8Array(cols * rows);
+  const queue = [{ gx: startGx, gy: startGy }];
+  visited[idx(startGx, startGy)] = 1;
+
+  let head = 0;
+  let lastGx = startGx;
+  let lastGy = startGy;
+  const maxNodes = 260;
+
+  const dirs = [
+    [1, 0], [-1, 0], [0, 1], [0, -1],
+    [1, 1], [1, -1], [-1, 1], [-1, -1],
+  ];
+
+  while (head < queue.length && head < maxNodes) {
+    const cur = queue[head++];
+    lastGx = cur.gx;
+    lastGy = cur.gy;
+    const cx = cur.gx * CONFIG.CELL + CONFIG.CELL * 0.5;
+    const cy = cur.gy * CONFIG.CELL + CONFIG.CELL * 0.5;
+
+    for (const f of foods) {
+      if (f.amount <= 0) continue;
+      const reach = getFoodRadius(f) * 2.5 + 24;
+      if (Math.hypot(f.x - cx, f.y - cy) <= reach) {
+        return { connectedToFood: true, targetFood: f, endX: null, endY: null };
+      }
+    }
+
+    for (const [dx, dy] of dirs) {
+      const ngx = cur.gx + dx;
+      const ngy = cur.gy + dy;
+      if (ngx < 0 || ngx >= cols || ngy < 0 || ngy >= rows) continue;
+      const nIdx = idx(ngx, ngy);
+      if (visited[nIdx]) continue;
+      if (pheromone[nIdx] > 0.02) {
+        visited[nIdx] = 1;
+        queue.push({ gx: ngx, gy: ngy });
+      }
     }
   }
-  return { bestAngle, found: bestVal > 0.02 };
+
+  return {
+    connectedToFood: false,
+    targetFood: null,
+    endX: lastGx * CONFIG.CELL + CONFIG.CELL * 0.5,
+    endY: lastGy * CONFIG.CELL + CONFIG.CELL * 0.5,
+  };
 }
 
 function senseClosestToNestPheromone(grid, ant, nest, cols, rows, idx) {
@@ -226,51 +284,74 @@ function updateWorker(ant, state, idx) {
       homePheromone[idx(gx, gy)] = Math.max(homePheromone[idx(gx, gy)], trailStrength);
     }
 
-    // 檢查感應範圍內是否有食物，或沿費洛蒙路徑靠近食物
-    let nearbyFood = null;
-    let nearestFoodDist = 75;
+    // 1. 近距離找食物：剩餘食物量圖標兩倍距離內直接偏向食物
+    let nearFood = null;
+    let bestNearDist = Infinity;
     for (const f of foods) {
       if (f.amount <= 0) continue;
       const d = Math.hypot(f.x - ant.x, f.y - ant.y);
-      if (d < nearestFoodDist) {
-        nearestFoodDist = d;
-        nearbyFood = f;
+      const twoRadius = getFoodRadius(f) * 2;
+      if (d <= twoRadius && d < bestNearDist) {
+        bestNearDist = d;
+        nearFood = f;
       }
     }
 
-    let sepX = 0;
-    let sepY = 0;
-    let nearCount = 0;
-    for (let i = 0; i < ants.length; i += 2) {
-      const other = ants[i];
-      if (other === ant || other.hasFood || other.role !== "worker") continue;
-      const dx = ant.x - other.x;
-      const dy = ant.y - other.y;
-      const d = Math.hypot(dx, dy);
-      if (d > 0.1 && d < 18) {
-        sepX += dx / d;
-        sepY += dy / d;
-        nearCount += 1;
+    if (nearFood) {
+      ant.trailEndX = null;
+      ant.trailEndY = null;
+      ant.randomWalkTimer = 0;
+      const toFoodAngle = Math.atan2(nearFood.y - ant.y, nearFood.x - ant.x);
+      ant.angle += normalizeAngleDiff(toFoodAngle, ant.angle) * 0.75;
+    } else if (ant.trailEndX !== null && ant.trailEndY !== null) {
+      // 走到費洛蒙消失盡頭，抵達後轉為隨機走路
+      const dEnd = Math.hypot(ant.trailEndX - ant.x, ant.trailEndY - ant.y);
+      if (dEnd <= 6) {
+        ant.trailEndX = null;
+        ant.trailEndY = null;
+        ant.randomWalkTimer = 45;
+        ant.angle += (Math.random() - 0.5) * Math.PI * 1.2;
+      } else {
+        const toEnd = Math.atan2(ant.trailEndY - ant.y, ant.trailEndX - ant.x);
+        ant.angle += normalizeAngleDiff(toEnd, ant.angle) * 0.55;
       }
-    }
-
-    const sensedFood = senseGrid(pheromone, ant, cols, rows, idx);
-    const branchOutChance = nearbyFood ? 0.12 : 0.65;
-
-    if (nearbyFood) {
-      const toFoodAngle = Math.atan2(nearbyFood.y - ant.y, nearbyFood.x - ant.x);
-      ant.angle += normalizeAngleDiff(toFoodAngle, ant.angle) * 0.55 + (Math.random() - 0.5) * 0.18;
-    } else if (sensedFood.found && Math.random() > branchOutChance) {
-      // 費洛蒙路徑上有食物訊號時，順著費洛蒙往食物方向走
-      ant.angle += normalizeAngleDiff(sensedFood.bestAngle, ant.angle) * 0.48 + (Math.random() - 0.5) * 0.25;
+    } else if (ant.randomWalkTimer > 0) {
+      // 費洛蒙消失盡頭原地轉為隨機走路
+      ant.angle += Math.sin(ant.wobblePhase) * 0.25 + (Math.random() - 0.5) * 0.85;
     } else {
-      const branchTurn = (Math.random() < 0.5 ? 1 : -1) * (0.35 + Math.random() * 0.65);
-      ant.angle += Math.sin(ant.wobblePhase) * 0.18 + (sensedFood.found ? branchTurn : (Math.random() - 0.5) * 0.65);
-    }
-
-    if (!nearbyFood && nearCount > 2) {
-      const awayAngle = Math.atan2(sepY, sepX);
-      ant.angle += normalizeAngleDiff(awayAngle, ant.angle) * 0.2;
+      // 2. 全圖搜索：檢查前方相連費洛蒙是否連通到食物
+      const trace = traceConnectedFoodPheromone(ant, state, idx);
+      if (trace.connectedToFood && trace.targetFood) {
+        const toFoodAngle = Math.atan2(trace.targetFood.y - ant.y, trace.targetFood.x - ant.x);
+        ant.angle += normalizeAngleDiff(toFoodAngle, ant.angle) * 0.48 + (Math.random() - 0.5) * 0.16;
+      } else if (trace.endX !== null && trace.endY !== null) {
+        ant.trailEndX = trace.endX;
+        ant.trailEndY = trace.endY;
+        const toEnd = Math.atan2(trace.endY - ant.y, trace.endX - ant.x);
+        ant.angle += normalizeAngleDiff(toEnd, ant.angle) * 0.5;
+      } else {
+        // 前方無相連費洛蒙時，分岔探索或沿費洛蒙微調
+        let sepX = 0;
+        let sepY = 0;
+        let nearCount = 0;
+        for (let i = 0; i < ants.length; i += 2) {
+          const other = ants[i];
+          if (other === ant || other.hasFood || other.role !== "worker") continue;
+          const dx = ant.x - other.x;
+          const dy = ant.y - other.y;
+          const d = Math.hypot(dx, dy);
+          if (d > 0.1 && d < 18) {
+            sepX += dx / d;
+            sepY += dy / d;
+            nearCount += 1;
+          }
+        }
+        ant.angle += Math.sin(ant.wobblePhase) * 0.18 + (Math.random() - 0.5) * 0.65;
+        if (nearCount > 2) {
+          const awayAngle = Math.atan2(sepY, sepX);
+          ant.angle += normalizeAngleDiff(awayAngle, ant.angle) * 0.2;
+        }
+      }
     }
 
     if (ant.y > CONFIG.SURFACE_Y + 12 && Math.random() < 0.14) {
@@ -315,12 +396,19 @@ function updateWorker(ant, state, idx) {
 
   if (!ant.hasFood) {
     for (const f of foods) {
-      if (f.amount > 0 && Math.hypot(ant.x - f.x, ant.y - f.y) < 14) {
-        ant.hasFood = true;
-        ant.lastNestDist = Math.hypot(ant.x - nest.x, ant.y - nest.y);
-        f.amount -= 1;
-        ant.angle += Math.PI + (Math.random() - 0.5) * 0.8;
-        break;
+      if (f.amount > 0) {
+        const d = Math.hypot(ant.x - f.x, ant.y - f.y);
+        const r = getFoodRadius(f);
+        if (d <= Math.max(14, r * 0.85)) {
+          ant.hasFood = true;
+          ant.trailEndX = null;
+          ant.trailEndY = null;
+          ant.randomWalkTimer = 0;
+          ant.lastNestDist = Math.hypot(ant.x - nest.x, ant.y - nest.y);
+          f.amount -= 1;
+          ant.angle += Math.PI + (Math.random() - 0.5) * 0.8;
+          break;
+        }
       }
     }
   } else if (Math.hypot(ant.x - nest.x, ant.y - nest.y) < nest.radius + 5) {
