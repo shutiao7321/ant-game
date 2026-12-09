@@ -14,6 +14,7 @@ export function createAnt(x, y, role = "worker") {
     digTargetX: 0,
     digTargetY: 0,
     digCooldown: 0,
+    returnSteps: 0,
     wobblePhase: Math.random() * Math.PI * 2,
   };
 }
@@ -92,7 +93,7 @@ export function updateAnts(state) {
     }
 
     if (ant.digCooldown > 0) ant.digCooldown -= 1;
-    ant.wobblePhase += 0.14;
+    ant.wobblePhase += 0.12;
 
     if (ant.role === "soldier") {
       updateSoldier(ant, state);
@@ -117,18 +118,18 @@ export function updateAnts(state) {
 
 function senseGrid(grid, ant, cols, rows, idx) {
   let bestAngle = ant.angle;
-  let bestVal = 0.03;
-  for (let a = -1.2; a <= 1.2; a += 0.4) {
+  let bestVal = 0.02;
+  for (let a = -1.05; a <= 1.05; a += 0.35) {
     const checkAngle = ant.angle + a;
-    const nx = Math.max(0, Math.min(cols - 1, Math.floor((ant.x + Math.cos(checkAngle) * 20) / CONFIG.CELL)));
-    const ny = Math.max(0, Math.min(rows - 1, Math.floor((ant.y + Math.sin(checkAngle) * 20) / CONFIG.CELL)));
+    const nx = Math.max(0, Math.min(cols - 1, Math.floor((ant.x + Math.cos(checkAngle) * 18) / CONFIG.CELL)));
+    const ny = Math.max(0, Math.min(rows - 1, Math.floor((ant.y + Math.sin(checkAngle) * 18) / CONFIG.CELL)));
     const val = grid[idx(nx, ny)];
     if (val > bestVal) {
       bestVal = val;
       bestAngle = checkAngle;
     }
   }
-  return { bestAngle, found: bestVal > 0.03 };
+  return { bestAngle, found: bestVal > 0.02 };
 }
 
 function normalizeAngleDiff(target, current) {
@@ -169,37 +170,39 @@ function updateWorker(ant, state, idx) {
   const gy = Math.max(0, Math.min(rows - 1, Math.floor(ant.y / CONFIG.CELL)));
 
   if (!ant.hasFood) {
-    // 探索時留下返巢費洛蒙，並循食物費洛蒙找糧
+    ant.returnSteps = 0;
+
     if (ant.y < CONFIG.SURFACE_Y) {
       const distNest = Math.hypot(ant.x - nest.x, ant.y - nest.y);
-      const trailStrength = Math.max(0.06, 0.45 - distNest / 1100);
+      const trailStrength = Math.max(0.08, 0.65 - distNest / 950);
       homePheromone[idx(gx, gy)] = Math.max(homePheromone[idx(gx, gy)], trailStrength);
     }
 
     const { bestAngle } = senseGrid(pheromone, ant, cols, rows, idx);
-    ant.angle = bestAngle + (Math.random() - 0.5) * 0.55;
+    ant.angle = bestAngle + (Math.random() - 0.5) * 0.48;
 
     if (ant.y > CONFIG.SURFACE_Y + 12 && Math.random() < 0.14) {
       ant.angle = -Math.PI / 2 + (Math.random() - 0.5) * 0.7;
     }
   } else {
-    // 搬運回程：摸索走路（波浪試探 + 隨機轉向 + 輕微循返巢費洛蒙），不走死板直線
-    const sensed = senseGrid(homePheromone, ant, cols, rows, idx);
-    const wave = Math.sin(ant.wobblePhase) * 0.28;
-    const jitter = (Math.random() - 0.5) * 0.65;
+    // 回程隨步數逐漸收斂：前期摸索擺盪較大，往後越走越收斂向返巢費洛蒙與巢穴
+    ant.returnSteps += 1;
+    const convergence = Math.min(0.92, 0.22 + ant.returnSteps * 0.012);
+    const searchNoise = Math.max(0.04, 0.45 * (1 - convergence * 0.85));
 
-    let desiredAngle = ant.angle + wave + jitter;
-    if (sensed.found && Math.random() < 0.55) {
-      // 只有一半機率順著費洛蒙偏一點，且只轉一小步
-      const diff = normalizeAngleDiff(sensed.bestAngle, ant.angle);
-      desiredAngle = ant.angle + diff * 0.22 + wave + jitter * 0.6;
-    } else if (!sensed.found && Math.random() < 0.12) {
-      // 沒聞到味道時偶爾稍微往巢穴方向試探一下，其餘時間繼續摸索
-      const weakHome = Math.atan2(nest.y - ant.y, nest.x - ant.x);
-      desiredAngle = ant.angle + normalizeAngleDiff(weakHome, ant.angle) * 0.18 + jitter;
+    const sensed = senseGrid(homePheromone, ant, cols, rows, idx);
+    const toNestAngle = Math.atan2(nest.y - ant.y, nest.x - ant.x);
+
+    // 結合返巢費洛蒙與巢穴方向，並隨 convergence 逐步收斂
+    let guideAngle = toNestAngle;
+    if (sensed.found) {
+      guideAngle = ant.angle + normalizeAngleDiff(sensed.bestAngle, ant.angle) * 0.65
+        + normalizeAngleDiff(toNestAngle, ant.angle) * 0.35;
     }
 
-    ant.angle += normalizeAngleDiff(desiredAngle, ant.angle) * 0.35;
+    const wobble = Math.sin(ant.wobblePhase) * searchNoise + (Math.random() - 0.5) * searchNoise;
+    const targetAngle = guideAngle + wobble;
+    ant.angle += normalizeAngleDiff(targetAngle, ant.angle) * (0.25 + convergence * 0.45);
 
     if (ant.y < CONFIG.SURFACE_Y) {
       pheromone[idx(gx, gy)] = Math.min(1, pheromone[idx(gx, gy)] + 0.65);
@@ -222,14 +225,16 @@ function updateWorker(ant, state, idx) {
     for (const f of foods) {
       if (f.amount > 0 && Math.hypot(ant.x - f.x, ant.y - f.y) < 14) {
         ant.hasFood = true;
+        ant.returnSteps = 0;
         f.amount -= 1;
-        // 撿到食物後隨機偏轉方向開始摸索回巢
-        ant.angle = Math.random() * Math.PI * 2;
+        // 剛拿到食物先偏轉摸索，之後逐步收斂回巢
+        ant.angle += Math.PI + (Math.random() - 0.5) * 1.1;
         break;
       }
     }
   } else if (Math.hypot(ant.x - nest.x, ant.y - nest.y) < nest.radius + 5) {
     ant.hasFood = false;
+    ant.returnSteps = 0;
     nest.food += 1;
     ant.angle = Math.random() * Math.PI * 2;
 
