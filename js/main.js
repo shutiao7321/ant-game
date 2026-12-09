@@ -31,7 +31,6 @@ const state = {
   links: [],
   dug: null,
   pheromone: null,
-  homePheromone: null,
   onEnemyKilled(x, y, amount) {
     spawnFood(x, y, amount, "#f43f5e");
   },
@@ -95,7 +94,6 @@ function initSim() {
   state.links = [];
   state.dug = new Uint8Array(COLS * ROWS);
   state.pheromone = new Float32Array(COLS * ROWS);
-  state.homePheromone = new Float32Array(COLS * ROWS);
   state.ants = [];
 
   initNestNetwork();
@@ -138,11 +136,6 @@ function update() {
   for (let i = 0; i < state.pheromone.length; i++) {
     state.pheromone[i] *= state.evaporation;
     if (state.pheromone[i] < 0.005) state.pheromone[i] = 0;
-  }
-
-  for (let i = 0; i < state.homePheromone.length; i++) {
-    state.homePheromone[i] *= state.evaporation;
-    if (state.homePheromone[i] < 0.005) state.homePheromone[i] = 0;
   }
 
   updateEggs(state);

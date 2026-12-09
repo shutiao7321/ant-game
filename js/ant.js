@@ -13,7 +13,7 @@ export function createAnt(x, y, role = "worker") {
     digging: false,
     digTargetX: 0,
     digTargetY: 0,
-    digCooldown: 0,
+    digCooldown: 120,
     wobblePhase: Math.random() * Math.PI * 2,
     lastNestDist: Infinity,
     trailEndX: null,
@@ -89,6 +89,7 @@ export function spawnEgg(state, role) {
 
   const chosen = pool[Math.floor(Math.random() * pool.length)];
 
+  // 卵只記錄固定位置與計時，不會移動也不會挖洞
   state.eggs.push({
     x: chosen.x,
     y: chosen.y,
@@ -150,7 +151,6 @@ function getFoodRadius(food) {
   return 6 + Math.sqrt(Math.max(0, food.amount)) * 1.4;
 }
 
-// 檢查前方相連費洛蒙是否連接到剩餘食物；若中斷則回傳費洛蒙消失盡頭
 function traceConnectedFoodPheromone(ant, state, idx) {
   const { pheromone, foods, cols, rows } = state;
   const frontX = ant.x + Math.cos(ant.angle) * (CONFIG.CELL * 2);
@@ -248,7 +248,7 @@ function normalizeAngleDiff(target, current) {
 }
 
 function updateWorker(ant, state, idx) {
-  const { nest, foods, pheromone, homePheromone, cols, rows, soldierRatio, ants, eggs } = state;
+  const { nest, foods, pheromone, cols, rows, soldierRatio, ants, eggs } = state;
 
   if (ant.digging) {
     const dx = ant.digTargetX - ant.x;
@@ -278,13 +278,6 @@ function updateWorker(ant, state, idx) {
   const gy = Math.max(0, Math.min(rows - 1, Math.floor(ant.y / CONFIG.CELL)));
 
   if (!ant.hasFood) {
-    if (ant.y < CONFIG.SURFACE_Y) {
-      const distNest = Math.hypot(ant.x - nest.x, ant.y - nest.y);
-      const trailStrength = Math.max(0.05, 0.7 - distNest / 1000);
-      homePheromone[idx(gx, gy)] = Math.max(homePheromone[idx(gx, gy)], trailStrength);
-    }
-
-    // 1. 近距離找食物：剩餘食物量圖標兩倍距離內直接偏向食物
     let nearFood = null;
     let bestNearDist = Infinity;
     for (const f of foods) {
@@ -304,7 +297,6 @@ function updateWorker(ant, state, idx) {
       const toFoodAngle = Math.atan2(nearFood.y - ant.y, nearFood.x - ant.x);
       ant.angle += normalizeAngleDiff(toFoodAngle, ant.angle) * 0.75;
     } else if (ant.trailEndX !== null && ant.trailEndY !== null) {
-      // 走到費洛蒙消失盡頭，抵達後轉為隨機走路
       const dEnd = Math.hypot(ant.trailEndX - ant.x, ant.trailEndY - ant.y);
       if (dEnd <= 6) {
         ant.trailEndX = null;
@@ -316,10 +308,8 @@ function updateWorker(ant, state, idx) {
         ant.angle += normalizeAngleDiff(toEnd, ant.angle) * 0.55;
       }
     } else if (ant.randomWalkTimer > 0) {
-      // 費洛蒙消失盡頭原地轉為隨機走路
       ant.angle += Math.sin(ant.wobblePhase) * 0.25 + (Math.random() - 0.5) * 0.85;
     } else {
-      // 2. 全圖搜索：檢查前方相連費洛蒙是否連通到食物
       const trace = traceConnectedFoodPheromone(ant, state, idx);
       if (trace.connectedToFood && trace.targetFood) {
         const toFoodAngle = Math.atan2(trace.targetFood.y - ant.y, trace.targetFood.x - ant.x);
@@ -330,7 +320,6 @@ function updateWorker(ant, state, idx) {
         const toEnd = Math.atan2(trace.endY - ant.y, trace.endX - ant.x);
         ant.angle += normalizeAngleDiff(toEnd, ant.angle) * 0.5;
       } else {
-        // 前方無相連費洛蒙時，分岔探索或沿費洛蒙微調
         let sepX = 0;
         let sepY = 0;
         let nearCount = 0;
@@ -364,12 +353,9 @@ function updateWorker(ant, state, idx) {
     if (movingAwayFromNest) {
       ant.angle += Math.sin(ant.wobblePhase) * 0.25 + (Math.random() - 0.5) * 0.85;
     } else {
-      const sensedHome = senseClosestToNestPheromone(homePheromone, ant, nest, cols, rows, idx);
       const sensedFoodTrail = senseClosestToNestPheromone(pheromone, ant, nest, cols, rows, idx);
-      const chosen = sensedHome.found ? sensedHome : sensedFoodTrail;
-
-      if (chosen.found) {
-        ant.angle += normalizeAngleDiff(chosen.bestAngle, ant.angle) * 0.5 + (Math.random() - 0.5) * 0.15;
+      if (sensedFoodTrail.found) {
+        ant.angle += normalizeAngleDiff(sensedFoodTrail.bestAngle, ant.angle) * 0.5 + (Math.random() - 0.5) * 0.15;
       } else {
         ant.angle += Math.sin(ant.wobblePhase) * 0.22 + (Math.random() - 0.5) * 0.75;
       }
@@ -445,10 +431,34 @@ function updateSoldier(ant, state) {
     }
   }
 
-  if (target && ant.y <= CONFIG.SURFACE_Y) {
+  // 在地底時強制往地表出口爬，避免卡住
+  if (ant.y >= CONFIG.SURFACE_Y) {
+    const exitX = nest.x;
+    const exitY = CONFIG.SURFACE_Y - 10;
+    ant.angle = Math.atan2(exitY - ant.y, exitX - ant.x);
+    const upSpeed = CONFIG.SOLDIER.speed * 0.85;
+    let nx = ant.x + Math.cos(ant.angle) * upSpeed;
+    let ny = ant.y + Math.sin(ant.angle) * upSpeed;
+
+    if (!isDugAt(state, nx, ny)) {
+      // 朝正上方或往 nest.x 靠攏嘗試上行
+      const toShaftX = Math.sign(nest.x - ant.x) * 0.35;
+      ant.angle = -Math.PI / 2 + toShaftX;
+      nx = ant.x + Math.cos(ant.angle) * upSpeed;
+      ny = ant.y + Math.sin(ant.angle) * upSpeed;
+      if (!isDugAt(state, nx, ny)) {
+        ant.y = Math.max(CONFIG.SURFACE_Y - 6, ant.y - upSpeed);
+        return;
+      }
+    }
+
+    ant.x = nx;
+    ant.y = ny;
+    return;
+  }
+
+  if (target) {
     ant.angle = Math.atan2(target.y - ant.y, target.x - ant.x);
-  } else if (ant.y >= CONFIG.SURFACE_Y) {
-    ant.angle = Math.atan2((CONFIG.SURFACE_Y - 8) - ant.y, nest.x - ant.x) + (Math.random() - 0.5) * 0.25;
   } else {
     const dx = ant.x - nest.x;
     const dy = ant.y - nest.y;
@@ -466,29 +476,22 @@ function updateSoldier(ant, state) {
   let nextX = ant.x + Math.cos(ant.angle) * speed;
   let nextY = ant.y + Math.sin(ant.angle) * speed;
 
-  if (nextY >= CONFIG.SURFACE_Y && !isDugAt(state, nextX, nextY)) {
-    ant.angle = -Math.PI / 2 + (Math.random() - 0.5) * 0.7;
-    nextX = ant.x + Math.cos(ant.angle) * speed;
-    nextY = ant.y + Math.sin(ant.angle) * speed;
-    if (nextY >= CONFIG.SURFACE_Y && !isDugAt(state, nextX, nextY)) {
-      return;
-    }
+  if (nextY >= CONFIG.SURFACE_Y) {
+    nextY = CONFIG.SURFACE_Y - 5;
+    ant.angle = -Math.abs(ant.angle);
   }
 
-  if (nextY < CONFIG.SURFACE_Y) {
-    const dNest = Math.hypot(nextX - nest.x, nextY - nest.y);
-    if (dNest < 22) {
-      ant.angle = Math.atan2(nextY - nest.y, nextX - nest.x);
-      nextX = nest.x + Math.cos(ant.angle) * 22;
-      nextY = nest.y + Math.sin(ant.angle) * 22;
-    }
-    if (nextY > CONFIG.SURFACE_Y - 5) nextY = CONFIG.SURFACE_Y - 5;
+  const dNest = Math.hypot(nextX - nest.x, nextY - nest.y);
+  if (dNest < 22) {
+    ant.angle = Math.atan2(nextY - nest.y, nextX - nest.x);
+    nextX = nest.x + Math.cos(ant.angle) * 22;
+    nextY = nest.y + Math.sin(ant.angle) * 22;
   }
 
   ant.x = nextX;
   ant.y = nextY;
 
-  if (target && ant.y <= CONFIG.SURFACE_Y && minDist <= CONFIG.SOLDIER.attackRange) {
+  if (target && minDist <= CONFIG.SOLDIER.attackRange) {
     target.hp -= CONFIG.SOLDIER.atk;
   }
 }
