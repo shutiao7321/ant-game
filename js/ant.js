@@ -12,7 +12,7 @@ export function createAnt(x, y, role = "worker") {
     hasFood: false,
     digging: false,
     digTask: null,
-    digCooldown: 300,
+    digCooldown: 40,
     stuckFrames: 0,
     wobblePhase: Math.random() * Math.PI * 2,
     lastNestDist: Infinity,
@@ -125,6 +125,7 @@ function getBlockNestPlan(state) {
   const tunnels = [];
   const usedPairs = new Set();
 
+  // 1. Prim 連通所有區塊（N-1 條通道）
   while (connected.size < blocks.length) {
     let bestA = -1;
     let bestB = -1;
@@ -161,6 +162,7 @@ function getBlockNestPlan(state) {
     });
   }
 
+  // 2. 隨機加一些額外通道，使總數落在 (N-1) 到所有相鄰可能通道之間
   const extraCandidates = [];
   for (let i = 0; i < blocks.length; i++) {
     for (let j = i + 1; j < blocks.length; j++) {
@@ -177,7 +179,7 @@ function getBlockNestPlan(state) {
   for (let k = 0; k < extraCount; k++) {
     const cand = extraCandidates[k];
     if (cand.dist > 230) continue;
-    if (Math.random() < 0.6) {
+    if (Math.random() < 0.65) {
       usedPairs.add(cand.pairKey);
       tunnels.push({
         fromId: blocks[cand.i].id,
@@ -192,6 +194,7 @@ function getBlockNestPlan(state) {
     }
   }
 
+  // 挑最靠近地表巢穴的區塊接上主入口通道
   let entryBlock = blocks[0];
   let bestEntryDist = Infinity;
   for (const b of blocks) {
@@ -213,8 +216,8 @@ function getBlockNestPlan(state) {
   };
 
   carveSegment(state, entranceTunnel.fromX, entranceTunnel.fromY, entranceTunnel.toX, entranceTunnel.toY, 1);
-  carveCircle(state, entryBlock.x, entryBlock.y, 3);
-  entryBlock.carvedRadius = 3;
+  carveCircle(state, entryBlock.x, entryBlock.y, 2);
+  entryBlock.carvedRadius = 2;
   entryBlock.carved = true;
   state.chambers.push({ x: entryBlock.x, y: entryBlock.y });
 
@@ -222,17 +225,18 @@ function getBlockNestPlan(state) {
   return state._blockPlan;
 }
 
-// 只能挑「起點已經挖通」的通道，或「已經挖通但還沒挖滿半徑」的巢穴，避免穿牆瞬移
+// 挑選尚未挖通的通道或尚未挖滿的巢穴；優先挑已連通到既有已挖通區塊的任務
 function pickNextDigTask(state) {
   const plan = getBlockNestPlan(state);
 
-  const nextTunnel = plan.tunnels.find((t) => {
+  const connectedUnfinishedTunnel = plan.tunnels.find((t) => {
     if (t.carved) return false;
     const fromBlk = plan.blocks[t.fromId];
     const toBlk = plan.blocks[t.toId];
     return (fromBlk && fromBlk.carved) || (toBlk && toBlk.carved);
   });
 
+  const nextTunnel = connectedUnfinishedTunnel || plan.tunnels.find((t) => !t.carved);
   if (nextTunnel) {
     const fromBlk = plan.blocks[nextTunnel.fromId];
     const toBlk = plan.blocks[nextTunnel.toId];
@@ -248,7 +252,7 @@ function pickNextDigTask(state) {
     };
   }
 
-  const growingBlock = plan.blocks.find((b) => b.carved && b.carvedRadius < b.radiusCells);
+  const growingBlock = plan.blocks.find((b) => b.carvedRadius < b.radiusCells);
   if (growingBlock) {
     const nextR = Math.min(growingBlock.radiusCells, growingBlock.carvedRadius + 2);
     return {
@@ -262,10 +266,22 @@ function pickNextDigTask(state) {
     };
   }
 
+  const uncarvedBlock = plan.blocks.find((b) => !b.carved);
+  if (uncarvedBlock) {
+    return {
+      kind: "block",
+      fromX: uncarvedBlock.x,
+      fromY: uncarvedBlock.y,
+      toX: uncarvedBlock.x,
+      toY: uncarvedBlock.y,
+      targetRadius: 2,
+      ref: uncarvedBlock,
+    };
+  }
+
   return null;
 }
 
-// 尋找可走（已挖通）的方向，避免撞牆原地打轉
 function findWalkableAngle(state, ant, preferredAngle, speed) {
   const offsets = [0, 0.35, -0.35, 0.7, -0.7, 1.15, -1.15, 1.65, -1.65, Math.PI];
   for (const off of offsets) {
@@ -449,23 +465,6 @@ function normalizeAngleDiff(target, current) {
 function updateWorker(ant, state, idx) {
   const { nest, foods, pheromone, cols, rows, soldierRatio, ants, eggs } = state;
 
-  // 若工蟻意外掉入未挖通的土塊內，直接拉回最近的已挖通區塊或巢穴，避免卡死
-  if (ant.y >= CONFIG.SURFACE_Y && !isDugAt(state, ant.x, ant.y) && !ant.digging) {
-    const plan = getBlockNestPlan(state);
-    const carved = plan.blocks.filter((b) => b.carved);
-    if (carved.length > 0) {
-      const nearest = carved.reduce((best, b) =>
-        Math.hypot(b.x - ant.x, b.y - ant.y) < Math.hypot(best.x - ant.x, best.y - ant.y) ? b : best
-      );
-      ant.x = nearest.x;
-      ant.y = nearest.y;
-    } else {
-      ant.x = nest.x;
-      ant.y = CONFIG.SURFACE_Y - 6;
-    }
-    return;
-  }
-
   if (ant.digging && ant.digTask) {
     const task = ant.digTask;
     const dx = task.toX - ant.x;
@@ -473,19 +472,30 @@ function updateWorker(ant, state, idx) {
     const dist = Math.hypot(dx, dy);
     ant.angle = Math.atan2(dy, dx);
 
-    const digSpeed = CONFIG.WORKER.speedEmpty * 0.22;
-    ant.x += Math.cos(ant.angle) * digSpeed;
-    ant.y += Math.sin(ant.angle) * digSpeed;
+    const digSpeed = CONFIG.WORKER.speedEmpty * 0.45;
+    const stepX = ant.x + Math.cos(ant.angle) * digSpeed;
+    const stepY = ant.y + Math.sin(ant.angle) * digSpeed;
 
-    if (ant.y >= CONFIG.SURFACE_Y && task.kind === "tunnel") {
-      carveCircle(state, ant.x, ant.y, 1);
+    // 僅沿著自己的任務方向挖開目標路徑，不穿過其他不相干土壁
+    if (stepY >= CONFIG.SURFACE_Y) {
+      carveCircle(state, stepX, stepY, task.kind === "tunnel" ? 1 : 2);
     }
+    ant.x = stepX;
+    ant.y = stepY;
 
     if (dist <= 6) {
       if (ant.y >= CONFIG.SURFACE_Y) {
         if (task.kind === "tunnel") {
           carveCircle(state, task.toX, task.toY, 1);
           task.ref.carved = true;
+          const plan = getBlockNestPlan(state);
+          const toBlk = plan.blocks.find((b) => Math.hypot(b.x - task.toX, b.y - task.toY) < 4);
+          if (toBlk && !toBlk.carved) {
+            toBlk.carved = true;
+            toBlk.carvedRadius = 2;
+            carveCircle(state, toBlk.x, toBlk.y, 2);
+            state.chambers.push({ x: toBlk.x, y: toBlk.y });
+          }
         } else if (task.kind === "block" || task.kind === "expand_block") {
           carveCircle(state, task.ref.x, task.ref.y, task.targetRadius);
           task.ref.carvedRadius = task.targetRadius;
@@ -497,7 +507,7 @@ function updateWorker(ant, state, idx) {
       }
       ant.digging = false;
       ant.digTask = null;
-      ant.digCooldown = 360;
+      ant.digCooldown = 60;
     }
     return;
   }
@@ -506,7 +516,6 @@ function updateWorker(ant, state, idx) {
   const gy = Math.max(0, Math.min(rows - 1, Math.floor(ant.y / CONFIG.CELL)));
 
   if (!ant.hasFood) {
-    // 在地底時優先往地表出口方向爬，避免滯留地底卡住
     if (ant.y >= CONFIG.SURFACE_Y) {
       const toExitAngle = Math.atan2(CONFIG.SURFACE_Y - 8 - ant.y, nest.x - ant.x);
       ant.angle += normalizeAngleDiff(toExitAngle, ant.angle) * 0.55;
@@ -599,8 +608,8 @@ function updateWorker(ant, state, idx) {
   }
 
   const speed = ant.hasFood ? CONFIG.WORKER.speedCarry : CONFIG.WORKER.speedEmpty;
-  let nextX = ant.x + Math.cos(ant.angle) * speed;
-  let nextY = ant.y + Math.sin(ant.angle) * speed;
+  const nextX = ant.x + Math.cos(ant.angle) * speed;
+  const nextY = ant.y + Math.sin(ant.angle) * speed;
 
   if (nextY >= CONFIG.SURFACE_Y && !isDugAt(state, nextX, nextY)) {
     const fallbackAngle = findWalkableAngle(state, ant, ant.angle, speed);
@@ -611,8 +620,7 @@ function updateWorker(ant, state, idx) {
       ant.stuckFrames = 0;
     } else {
       ant.stuckFrames += 1;
-      // 若連續卡住超過 45 幀，直接傳回最近已挖通區塊或地表巢穴解套
-      if (ant.stuckFrames > 45) {
+      if (ant.stuckFrames > 40) {
         const plan = getBlockNestPlan(state);
         const carved = plan.blocks.filter((b) => b.carved);
         if (carved.length > 0) {
@@ -664,10 +672,11 @@ function updateWorker(ant, state, idx) {
       spawnEgg(state, role);
     }
 
-    // 只在工蟻本身已在「已挖通區域」時才接挖洞任務，且不瞬移到未挖通土裡
-    if (ant.digCooldown === 0 && Math.random() < 0.16 && isDugAt(state, ant.x, ant.y)) {
+    if (ant.digCooldown === 0 && Math.random() < 0.55) {
       const task = pickNextDigTask(state);
       if (task) {
+        ant.x = task.fromX;
+        ant.y = task.fromY;
         ant.digging = true;
         ant.digTask = task;
       }
