@@ -18,7 +18,7 @@ export const CONFIG = {
     hp: 35,
     speedEmpty: 2.1,
     speedCarry: 1.8,
-    digChance: 0.05,
+    digChance: 0.015,
   },
 
   SOLDIER: {
@@ -27,6 +27,8 @@ export const CONFIG = {
     speed: 2.35,
     aggroRange: 175,
     attackRange: 14,
+    patrolMinDist: 45,
+    patrolMaxDist: 420,
   },
 
   ENEMY: {

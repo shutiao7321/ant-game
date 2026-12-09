@@ -13,6 +13,7 @@ export function createAnt(x, y, role = "worker") {
     digging: false,
     digTargetX: 0,
     digTargetY: 0,
+    digCooldown: 0,
   };
 }
 
@@ -24,7 +25,7 @@ export function isDugAt(state, x, y) {
   return state.dug[gy * state.cols + gx] === 1;
 }
 
-function carveTunnel(state, x, y, radiusCells = 2) {
+function carveTunnel(state, x, y, radiusCells = 1) {
   const gxCenter = Math.floor(x / CONFIG.CELL);
   const gyCenter = Math.floor(y / CONFIG.CELL);
   const rSq = radiusCells * radiusCells;
@@ -44,18 +45,18 @@ function carveTunnel(state, x, y, radiusCells = 2) {
 }
 
 export function spawnEgg(state, role) {
-  let ex = CONFIG.NEST.x + (Math.random() - 0.5) * 90;
+  let ex = CONFIG.NEST.x + (Math.random() - 0.5) * 70;
   let ey = CONFIG.SURFACE_Y + 45 + Math.random() * (CONFIG.HEIGHT - CONFIG.SURFACE_Y - 75);
 
   if (state.chambers.length > 0) {
     const ch = state.chambers[Math.floor(Math.random() * state.chambers.length)];
-    ex = ch.x + (Math.random() - 0.5) * 22;
-    ey = ch.y + (Math.random() - 0.5) * 22;
+    ex = ch.x + (Math.random() - 0.5) * 18;
+    ey = ch.y + (Math.random() - 0.5) * 18;
   }
 
   ex = Math.max(24, Math.min(CONFIG.WIDTH - 24, ex));
   ey = Math.max(CONFIG.SURFACE_Y + 18, Math.min(CONFIG.HEIGHT - 20, ey));
-  carveTunnel(state, ex, ey, 3);
+  carveTunnel(state, ex, ey, 2);
 
   state.eggs.push({
     x: ex,
@@ -71,7 +72,6 @@ export function updateEggs(state) {
     const egg = state.eggs[i];
     egg.timerFrames -= 1;
     if (egg.timerFrames <= 0) {
-      // 孵化後留在原地（地底），兵蟻不會瞬移到地表
       state.ants.push(createAnt(egg.x, egg.y, egg.role));
       state.eggs.splice(i, 1);
     }
@@ -89,6 +89,8 @@ export function updateAnts(state) {
       ants.splice(i, 1);
       continue;
     }
+
+    if (ant.digCooldown > 0) ant.digCooldown -= 1;
 
     if (ant.role === "soldier") {
       updateSoldier(ant, state);
@@ -114,23 +116,29 @@ export function updateAnts(state) {
 function updateWorker(ant, state, idx) {
   const { nest, foods, pheromone, cols, rows, soldierRatio, ants, eggs } = state;
 
-  // 僅工蟻能挖洞築巢
+  // 僅工蟻能挖洞，且速度放慢、範圍縮小，避免挖得太快
   if (ant.digging) {
     const dx = ant.digTargetX - ant.x;
     const dy = ant.digTargetY - ant.y;
     const dist = Math.hypot(dx, dy);
-    ant.angle = Math.atan2(dy, dx);
-    const nx = ant.x + Math.cos(ant.angle) * (CONFIG.WORKER.speedEmpty * 0.75);
-    const ny = ant.y + Math.sin(ant.angle) * (CONFIG.WORKER.speedEmpty * 0.75);
+    ant.angle = Math.atan2(dy, dx) + (Math.random() - 0.5) * 0.25;
+
+    const digSpeed = CONFIG.WORKER.speedEmpty * 0.45;
+    const nx = ant.x + Math.cos(ant.angle) * digSpeed;
+    const ny = ant.y + Math.sin(ant.angle) * digSpeed;
     ant.x = nx;
     ant.y = ny;
-    carveTunnel(state, ant.x, ant.y, 2);
+
+    if (Math.random() < 0.35) {
+      carveTunnel(state, ant.x, ant.y, 1);
+    }
 
     if (dist < 10) {
-      carveTunnel(state, ant.x, ant.y, 4);
+      carveTunnel(state, ant.x, ant.y, 2);
       state.chambers.push({ x: ant.x, y: ant.y });
-      if (state.chambers.length > 12) state.chambers.shift();
+      if (state.chambers.length > 10) state.chambers.shift();
       ant.digging = false;
+      ant.digCooldown = 240;
     }
     return;
   }
@@ -168,10 +176,12 @@ function updateWorker(ant, state, idx) {
   const nextX = ant.x + Math.cos(ant.angle) * speed;
   const nextY = ant.y + Math.sin(ant.angle) * speed;
 
-  // 若在地底遇到未挖開的岩土，工蟻直接挖開通行
+  // 平常移動遇到未挖通的地底土塊，若已挖通才走，沒挖通則轉向（只有 digging 狀態才主動開鑿）
   if (nextY >= CONFIG.SURFACE_Y && !isDugAt(state, nextX, nextY)) {
-    carveTunnel(state, nextX, nextY, 2);
+    ant.angle += (Math.random() < 0.5 ? 1 : -1) * (Math.PI * 0.65);
+    return;
   }
+
   ant.x = nextX;
   ant.y = nextY;
 
@@ -195,7 +205,7 @@ function updateWorker(ant, state, idx) {
       spawnEgg(state, role);
     }
 
-    if (Math.random() < CONFIG.WORKER.digChance) {
+    if (ant.digCooldown === 0 && Math.random() < CONFIG.WORKER.digChance) {
       ant.digging = true;
       ant.digTargetX = 70 + Math.random() * (CONFIG.WIDTH - 140);
       ant.digTargetY = CONFIG.SURFACE_Y + 35 + Math.random() * (CONFIG.HEIGHT - CONFIG.SURFACE_Y - 65);
@@ -206,9 +216,11 @@ function updateWorker(ant, state, idx) {
 function updateSoldier(ant, state) {
   const { enemies, nest } = state;
 
+  // 兵蟻主要在地表索敵與巡邏
   let target = null;
   let minDist = CONFIG.SOLDIER.aggroRange;
   for (const e of enemies) {
+    if (e.y > CONFIG.SURFACE_Y) continue;
     const d = Math.hypot(e.x - ant.x, e.y - ant.y);
     if (d < minDist) {
       minDist = d;
@@ -216,34 +228,57 @@ function updateSoldier(ant, state) {
     }
   }
 
-  if (target) {
+  if (target && ant.y <= CONFIG.SURFACE_Y) {
     ant.angle = Math.atan2(target.y - ant.y, target.x - ant.x);
-  } else if (ant.y > CONFIG.SURFACE_Y - 10) {
-    // 兵蟻在地底時往巢穴／地表通道方向移動，不能穿未挖開的土
-    ant.angle = Math.atan2(nest.y - ant.y, nest.x - ant.x) + (Math.random() - 0.5) * 0.45;
+  } else if (ant.y >= CONFIG.SURFACE_Y) {
+    // 在地底時沿已挖通的通道往巢穴上方出口走
+    const exitX = nest.x;
+    const exitY = CONFIG.SURFACE_Y - 6;
+    ant.angle = Math.atan2(exitY - ant.y, exitX - ant.x) + (Math.random() - 0.5) * 0.35;
   } else {
-    const distFromNest = Math.hypot(ant.x - nest.x, ant.y - nest.y);
-    if (distFromNest > 440) {
-      ant.angle = Math.atan2(nest.y - ant.y, nest.x - ant.x) + (Math.random() - 0.5) * 0.4;
+    // 在地表巡邏：不要死卡在巢穴中心，保持一定巡邏距離
+    const dx = ant.x - nest.x;
+    const dy = ant.y - nest.y;
+    const distFromNest = Math.hypot(dx, dy);
+    if (distFromNest < CONFIG.SOLDIER.patrolMinDist) {
+      ant.angle = Math.atan2(dy, dx) + (Math.random() - 0.5) * 0.4;
+    } else if (distFromNest > CONFIG.SOLDIER.patrolMaxDist) {
+      ant.angle = Math.atan2(-dy, -dx) + (Math.random() - 0.5) * 0.4;
     } else {
       ant.angle += (Math.random() - 0.5) * 0.35;
     }
   }
 
-  const speed = (target ? CONFIG.SOLDIER.speed : CONFIG.SOLDIER.speed * 0.75);
-  const nextX = ant.x + Math.cos(ant.angle) * speed;
-  const nextY = ant.y + Math.sin(ant.angle) * speed;
+  const speed = target ? CONFIG.SOLDIER.speed : CONFIG.SOLDIER.speed * 0.75;
+  let nextX = ant.x + Math.cos(ant.angle) * speed;
+  let nextY = ant.y + Math.sin(ant.angle) * speed;
 
-  // 兵蟻不能挖洞：若下一步是未挖通的地底岩土，改往巢穴方向或轉向
+  // 兵蟻不能挖洞：若下一步在地底且未挖通，嘗試往出口或換方向
   if (nextY >= CONFIG.SURFACE_Y && !isDugAt(state, nextX, nextY)) {
-    ant.angle = Math.atan2(nest.y - ant.y, nest.x - ant.x) + (Math.random() - 0.5) * 1.2;
-    return;
+    ant.angle = Math.atan2((CONFIG.SURFACE_Y - 6) - ant.y, nest.x - ant.x) + (Math.random() - 0.5) * 0.8;
+    nextX = ant.x + Math.cos(ant.angle) * speed;
+    nextY = ant.y + Math.sin(ant.angle) * speed;
+    if (nextY >= CONFIG.SURFACE_Y && !isDugAt(state, nextX, nextY)) {
+      ant.angle += Math.PI * 0.7;
+      return;
+    }
+  }
+
+  // 兵蟻在地表時避免停在巢穴正中心
+  if (nextY < CONFIG.SURFACE_Y) {
+    const dNest = Math.hypot(nextX - nest.x, nextY - nest.y);
+    if (dNest < 22) {
+      ant.angle = Math.atan2(nextY - nest.y, nextX - nest.x);
+      nextX = nest.x + Math.cos(ant.angle) * 22;
+      nextY = nest.y + Math.sin(ant.angle) * 22;
+    }
+    if (nextY > CONFIG.SURFACE_Y - 5) nextY = CONFIG.SURFACE_Y - 5;
   }
 
   ant.x = nextX;
   ant.y = nextY;
 
-  if (target && minDist <= CONFIG.SOLDIER.attackRange) {
+  if (target && ant.y <= CONFIG.SURFACE_Y && minDist <= CONFIG.SOLDIER.attackRange) {
     target.hp -= CONFIG.SOLDIER.atk;
   }
 }
