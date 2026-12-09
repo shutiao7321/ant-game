@@ -58,24 +58,37 @@ export function carveSegment(state, x1, y1, x2, y2, radiusCells = 2) {
 }
 
 export function spawnEgg(state, role) {
-  // 卵直接放在已挖好的地底巢室中，不移動、也不額外挖洞
-  const fallbackX = CONFIG.NEST.x;
-  const fallbackY = CONFIG.SURFACE_Y + 55;
-  let ex = fallbackX;
-  let ey = fallbackY;
+  const dugCells = [];
+  const nearChamberDugCells = [];
 
-  if (state.chambers.length > 0) {
-    const ch = state.chambers[Math.floor(Math.random() * state.chambers.length)];
-    ex = ch.x + (Math.random() - 0.5) * 10;
-    ey = ch.y + (Math.random() - 0.5) * 8;
+  for (let gy = 0; gy < state.rows; gy++) {
+    const py = gy * CONFIG.CELL + CONFIG.CELL * 0.5;
+    if (py < CONFIG.SURFACE_Y + 8) continue;
+
+    for (let gx = 0; gx < state.cols; gx++) {
+      if (state.dug[gy * state.cols + gx] === 1) {
+        const px = gx * CONFIG.CELL + CONFIG.CELL * 0.5;
+        const cellCenter = { x: px, y: py };
+        dugCells.push(cellCenter);
+
+        for (const ch of state.chambers) {
+          if (Math.hypot(px - ch.x, py - ch.y) <= 22) {
+            nearChamberDugCells.push(cellCenter);
+            break;
+          }
+        }
+      }
+    }
   }
 
-  ex = Math.max(24, Math.min(CONFIG.WIDTH - 24, ex));
-  ey = Math.max(CONFIG.SURFACE_Y + 20, Math.min(CONFIG.HEIGHT - 22, ey));
+  const pool = nearChamberDugCells.length > 0 ? nearChamberDugCells : dugCells;
+  if (pool.length === 0) return;
+
+  const chosen = pool[Math.floor(Math.random() * pool.length)];
 
   state.eggs.push({
-    x: ex,
-    y: ey,
+    x: chosen.x,
+    y: chosen.y,
     role,
     timerFrames: Math.round(CONFIG.NEST.eggHatchSec * CONFIG.FPS),
     maxFrames: Math.round(CONFIG.NEST.eggHatchSec * CONFIG.FPS),
