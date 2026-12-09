@@ -15,6 +15,7 @@ export function createAnt(x, y, role = "worker") {
     digTargetY: 0,
     digCooldown: 0,
     wobblePhase: Math.random() * Math.PI * 2,
+    lastNestDist: Infinity,
   };
 }
 
@@ -142,6 +143,31 @@ function senseGrid(grid, ant, cols, rows, idx) {
   return { bestAngle, found: bestVal > 0.02 };
 }
 
+// 找有費洛蒙的探測點中「離巢穴最近」的方向
+function senseClosestToNestPheromone(grid, ant, nest, cols, rows, idx) {
+  let bestAngle = ant.angle;
+  let bestDistToNest = Infinity;
+  let found = false;
+
+  for (let a = -1.2; a <= 1.2; a += 0.3) {
+    const checkAngle = ant.angle + a;
+    const px = ant.x + Math.cos(checkAngle) * 18;
+    const py = ant.y + Math.sin(checkAngle) * 18;
+    const gx = Math.max(0, Math.min(cols - 1, Math.floor(px / CONFIG.CELL)));
+    const gy = Math.max(0, Math.min(rows - 1, Math.floor(py / CONFIG.CELL)));
+    if (grid[idx(gx, gy)] > 0.02) {
+      const dNest = Math.hypot(px - nest.x, py - nest.y);
+      if (dNest < bestDistToNest) {
+        bestDistToNest = dNest;
+        bestAngle = checkAngle;
+        found = true;
+      }
+    }
+  }
+
+  return { bestAngle, found };
+}
+
 function normalizeAngleDiff(target, current) {
   let diff = target - current;
   while (diff > Math.PI) diff -= Math.PI * 2;
@@ -180,7 +206,6 @@ function updateWorker(ant, state, idx) {
   const gy = Math.max(0, Math.min(rows - 1, Math.floor(ant.y / CONFIG.CELL)));
 
   if (!ant.hasFood) {
-    // 空手工蟻走路也產生費洛蒙（較微弱的探索／路徑痕跡），但分岔走出的機率較高
     if (ant.y < CONFIG.SURFACE_Y) {
       const distNest = Math.hypot(ant.x - nest.x, ant.y - nest.y);
       const trailStrength = Math.max(0.05, 0.7 - distNest / 1000);
@@ -201,16 +226,27 @@ function updateWorker(ant, state, idx) {
       ant.angle = -Math.PI / 2 + (Math.random() - 0.5) * 0.7;
     }
   } else {
-    // 搬食物工蟻：分岔走出費洛蒙的機率較低，並留下較強的食物費洛蒙
-    const sensedHome = senseGrid(homePheromone, ant, cols, rows, idx);
-    const branchOutChance = 0.18;
-    if (sensedHome.found && Math.random() > branchOutChance) {
-      const diff = normalizeAngleDiff(sensedHome.bestAngle, ant.angle);
-      ant.angle += diff * 0.45 + Math.sin(ant.wobblePhase) * 0.1 + (Math.random() - 0.5) * 0.25;
+    const currentDist = Math.hypot(ant.x - nest.x, ant.y - nest.y);
+    const movingAwayFromNest = currentDist > ant.lastNestDist + 0.15;
+
+    if (movingAwayFromNest) {
+      // 開始遠離巢穴後改為隨機走
+      ant.angle += Math.sin(ant.wobblePhase) * 0.25 + (Math.random() - 0.5) * 0.85;
     } else {
-      const branchTurn = (Math.random() < 0.5 ? 1 : -1) * (0.25 + Math.random() * 0.45);
-      ant.angle += Math.sin(ant.wobblePhase) * 0.2 + (sensedHome.found ? branchTurn : (Math.random() - 0.5) * 0.55);
+      // 在有費洛蒙的路徑上時，走最靠近巢穴的路
+      const sensedHome = senseClosestToNestPheromone(homePheromone, ant, nest, cols, rows, idx);
+      const sensedFoodTrail = senseClosestToNestPheromone(pheromone, ant, nest, cols, rows, idx);
+      const chosen = sensedHome.found ? sensedHome : sensedFoodTrail;
+
+      if (chosen.found) {
+        ant.angle += normalizeAngleDiff(chosen.bestAngle, ant.angle) * 0.5 + (Math.random() - 0.5) * 0.15;
+      } else {
+        // 沒偵測到費洛蒙時也隨機走
+        ant.angle += Math.sin(ant.wobblePhase) * 0.22 + (Math.random() - 0.5) * 0.75;
+      }
     }
+
+    ant.lastNestDist = currentDist;
 
     if (ant.y < CONFIG.SURFACE_Y) {
       pheromone[idx(gx, gy)] = Math.min(1, pheromone[idx(gx, gy)] + 0.65);
@@ -233,6 +269,7 @@ function updateWorker(ant, state, idx) {
     for (const f of foods) {
       if (f.amount > 0 && Math.hypot(ant.x - f.x, ant.y - f.y) < 14) {
         ant.hasFood = true;
+        ant.lastNestDist = Math.hypot(ant.x - nest.x, ant.y - nest.y);
         f.amount -= 1;
         ant.angle += Math.PI + (Math.random() - 0.5) * 0.8;
         break;
@@ -240,6 +277,7 @@ function updateWorker(ant, state, idx) {
     }
   } else if (Math.hypot(ant.x - nest.x, ant.y - nest.y) < nest.radius + 5) {
     ant.hasFood = false;
+    ant.lastNestDist = Infinity;
     nest.food += 1;
     ant.angle = Math.random() * Math.PI * 2;
 
