@@ -14,13 +14,12 @@ export function createAnt(x, y, role = "worker") {
 }
 
 export function updateAnts(state) {
-  const { ants, nest, foods, enemies, pheromone, cols, rows, speedMultiplier } = state;
-  const idx = (gx, gy) => gy * cols + gx;
+  const { ants } = state;
+  const idx = (gx, gy) => gy * state.cols + gx;
 
   for (let i = ants.length - 1; i >= 0; i--) {
     const ant = ants[i];
 
-    // 死亡移除
     if (ant.hp <= 0) {
       ants.splice(i, 1);
       continue;
@@ -32,7 +31,6 @@ export function updateAnts(state) {
       updateWorker(ant, state, idx);
     }
 
-    // 邊界反彈
     if (ant.x < 5 || ant.x > CONFIG.WIDTH - 5) {
       ant.angle = Math.PI - ant.angle;
       ant.x = Math.max(5, Math.min(CONFIG.WIDTH - 5, ant.x));
@@ -45,7 +43,7 @@ export function updateAnts(state) {
 }
 
 function updateWorker(ant, state, idx) {
-  const { nest, foods, pheromone, cols, rows, speedMultiplier, soldierRatio, ants } = state;
+  const { nest, foods, pheromone, cols, rows, soldierRatio, ants } = state;
 
   if (!ant.hasFood) {
     let bestAngle = ant.angle;
@@ -70,7 +68,7 @@ function updateWorker(ant, state, idx) {
     pheromone[idx(gx, gy)] = Math.min(1, pheromone[idx(gx, gy)] + 0.65);
   }
 
-  const speed = (ant.hasFood ? CONFIG.WORKER.speedCarry : CONFIG.WORKER.speedEmpty) * speedMultiplier;
+  const speed = ant.hasFood ? CONFIG.WORKER.speedCarry : CONFIG.WORKER.speedEmpty;
   ant.x += Math.cos(ant.angle) * speed;
   ant.y += Math.sin(ant.angle) * speed;
 
@@ -88,8 +86,9 @@ function updateWorker(ant, state, idx) {
     nest.food += 1;
     ant.angle += Math.PI;
 
-    // 存糧達標孵化新螞蟻（依比例決定兵蟻或工蟻）
-    if (nest.food % CONFIG.NEST.spawnCost === 0 && ants.length < CONFIG.NEST.maxAnts) {
+    // 存糧達標：真正扣除糧食並孵化新螞蟻
+    while (nest.food >= CONFIG.NEST.spawnCost && ants.length < CONFIG.NEST.maxAnts) {
+      nest.food -= CONFIG.NEST.spawnCost;
       const role = Math.random() < soldierRatio ? "soldier" : "worker";
       ants.push(createAnt(nest.x, nest.y, role));
     }
@@ -97,9 +96,8 @@ function updateWorker(ant, state, idx) {
 }
 
 function updateSoldier(ant, state) {
-  const { enemies, nest, speedMultiplier } = state;
+  const { enemies, nest } = state;
 
-  // 尋找警戒範圍內最近的敵對昆蟲
   let target = null;
   let minDist = CONFIG.SOLDIER.aggroRange;
   for (const e of enemies) {
@@ -113,22 +111,19 @@ function updateSoldier(ant, state) {
   if (target) {
     ant.angle = Math.atan2(target.y - ant.y, target.x - ant.x);
     if (minDist > CONFIG.SOLDIER.attackRange) {
-      const speed = CONFIG.SOLDIER.speed * speedMultiplier;
-      ant.x += Math.cos(ant.angle) * speed;
-      ant.y += Math.sin(ant.angle) * speed;
+      ant.x += Math.cos(ant.angle) * CONFIG.SOLDIER.speed;
+      ant.y += Math.sin(ant.angle) * CONFIG.SOLDIER.speed;
     } else {
-      // 貼身攻擊敵蟲
-      target.hp -= CONFIG.SOLDIER.atk * speedMultiplier;
+      target.hp -= CONFIG.SOLDIER.atk;
     }
   } else {
-    // 沒敵人時在巢穴中前場區域巡邏
     const distFromNest = Math.hypot(ant.x - nest.x, ant.y - nest.y);
     if (distFromNest > 360) {
       ant.angle = Math.atan2(nest.y - ant.y, nest.x - ant.x) + (Math.random() - 0.5) * 0.4;
     } else {
       ant.angle += (Math.random() - 0.5) * 0.35;
     }
-    const speed = CONFIG.SOLDIER.speed * 0.75 * speedMultiplier;
+    const speed = CONFIG.SOLDIER.speed * 0.75;
     ant.x += Math.cos(ant.angle) * speed;
     ant.y += Math.sin(ant.angle) * speed;
   }

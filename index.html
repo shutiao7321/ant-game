@@ -29,10 +29,6 @@
 
   <div class="sliders">
     <label>
-      螞蟻速度：<span id="valSpeed">1.0</span>x
-      <input id="sliderSpeed" type="range" min="0.5" max="3.0" step="0.1" value="1.0" />
-    </label>
-    <label>
       費洛蒙殘留：<span id="valEvap">0.992</span>
       <input id="sliderEvap" type="range" min="0.960" max="0.999" step="0.001" value="0.992" />
     </label>
@@ -47,7 +43,7 @@
   </div>
 
   <canvas id="sim" width="800" height="500"></canvas>
-  <div class="hint">💡 左鍵點擊畫布：空投食物（+60）｜兵蟻會圍毆敵對昆蟲，擊殺後會變成大塊食物</div>
+  <div class="hint">💡 左鍵點擊畫布：空投食物（+60）｜存糧每滿 10 糧會消耗並孵化新螞蟻</div>
 
   <script type="module" src="./js/main.js"></script>
 </body>

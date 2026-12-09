@@ -11,7 +11,6 @@ const ROWS = Math.floor(CONFIG.HEIGHT / CONFIG.CELL);
 const state = {
   paused: false,
   simSteps: 1,
-  speedMultiplier: 1.0,
   evaporation: 0.992,
   autoDropEnabled: true,
   dropIntervalSec: 5.0,
@@ -79,7 +78,6 @@ function update() {
     }
   }
 
-  // 定時刷新敵對昆蟲
   state.enemySpawnTimer -= 1;
   if (state.enemySpawnTimer <= 0) {
     if (state.enemies.length < CONFIG.ENEMY.maxEnemies) {
@@ -106,7 +104,6 @@ function update() {
 function draw() {
   ctx.clearRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 
-  // 畫費洛蒙
   for (let gy = 0; gy < ROWS; gy++) {
     for (let gx = 0; gx < COLS; gx++) {
       const p = state.pheromone[gy * COLS + gx];
@@ -117,7 +114,6 @@ function draw() {
     }
   }
 
-  // 畫食物（一般植物食物為綠色，敵蟲屍體轉化為粉紅色肉塊）
   let totalFood = 0;
   for (const f of state.foods) {
     if (f.amount > 0) {
@@ -130,7 +126,6 @@ function draw() {
     }
   }
 
-  // 畫波紋特效
   for (const d of state.drops) {
     ctx.strokeStyle = d.color;
     ctx.globalAlpha = Math.max(0, d.alpha);
@@ -141,13 +136,11 @@ function draw() {
     ctx.globalAlpha = 1;
   }
 
-  // 畫巢穴
   ctx.fillStyle = "#facc15";
   ctx.beginPath();
   ctx.arc(state.nest.x, state.nest.y, state.nest.radius, 0, Math.PI * 2);
   ctx.fill();
 
-  // 畫螞蟻（區分工蟻與兵蟻）
   let workers = 0;
   let soldiers = 0;
   for (const ant of state.ants) {
@@ -166,14 +159,12 @@ function draw() {
     }
   }
 
-  // 畫敵對昆蟲與血條
   for (const e of state.enemies) {
     ctx.fillStyle = "#a855f7";
     ctx.beginPath();
     ctx.arc(e.x, e.y, 7.5, 0, Math.PI * 2);
     ctx.fill();
 
-    // 血條
     const barW = 22;
     const hpRatio = Math.max(0, e.hp / e.maxHp);
     ctx.fillStyle = "#1e293b";
@@ -202,7 +193,6 @@ function loop() {
   requestAnimationFrame(loop);
 }
 
-// 事件綁定
 const btnPause = document.getElementById("btnPause");
 btnPause.addEventListener("click", () => {
   state.paused = !state.paused;
@@ -235,18 +225,13 @@ document.getElementById("btnSpawnEnemy").addEventListener("click", () => {
 });
 
 document.getElementById("btnRecruitSoldier").addEventListener("click", () => {
-  if (state.nest.food >= 10 && state.ants.length < CONFIG.NEST.maxAnts) {
-    state.nest.food -= 10;
+  if (state.nest.food >= CONFIG.NEST.spawnCost && state.ants.length < CONFIG.NEST.maxAnts) {
+    state.nest.food -= CONFIG.NEST.spawnCost;
     state.ants.push(createAnt(state.nest.x, state.nest.y, "soldier"));
   }
 });
 
 document.getElementById("btnReset").addEventListener("click", initSim);
-
-document.getElementById("sliderSpeed").addEventListener("input", (e) => {
-  state.speedMultiplier = parseFloat(e.target.value);
-  document.getElementById("valSpeed").textContent = state.speedMultiplier.toFixed(1);
-});
 
 document.getElementById("sliderEvap").addEventListener("input", (e) => {
   state.evaporation = parseFloat(e.target.value);
