@@ -14,6 +14,7 @@ export function createAnt(x, y, role = "worker") {
     digTargetX: 0,
     digTargetY: 0,
     digCooldown: 0,
+    wobblePhase: Math.random() * Math.PI * 2,
   };
 }
 
@@ -91,6 +92,7 @@ export function updateAnts(state) {
     }
 
     if (ant.digCooldown > 0) ant.digCooldown -= 1;
+    ant.wobblePhase += 0.14;
 
     if (ant.role === "soldier") {
       updateSoldier(ant, state);
@@ -113,10 +115,32 @@ export function updateAnts(state) {
   }
 }
 
-function updateWorker(ant, state, idx) {
-  const { nest, foods, pheromone, cols, rows, soldierRatio, ants, eggs } = state;
+function senseGrid(grid, ant, cols, rows, idx) {
+  let bestAngle = ant.angle;
+  let bestVal = 0.03;
+  for (let a = -1.2; a <= 1.2; a += 0.4) {
+    const checkAngle = ant.angle + a;
+    const nx = Math.max(0, Math.min(cols - 1, Math.floor((ant.x + Math.cos(checkAngle) * 20) / CONFIG.CELL)));
+    const ny = Math.max(0, Math.min(rows - 1, Math.floor((ant.y + Math.sin(checkAngle) * 20) / CONFIG.CELL)));
+    const val = grid[idx(nx, ny)];
+    if (val > bestVal) {
+      bestVal = val;
+      bestAngle = checkAngle;
+    }
+  }
+  return { bestAngle, found: bestVal > 0.03 };
+}
 
-  // 僅工蟻能挖洞，且速度放慢、範圍縮小，避免挖得太快
+function normalizeAngleDiff(target, current) {
+  let diff = target - current;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  return diff;
+}
+
+function updateWorker(ant, state, idx) {
+  const { nest, foods, pheromone, homePheromone, cols, rows, soldierRatio, ants, eggs } = state;
+
   if (ant.digging) {
     const dx = ant.digTargetX - ant.x;
     const dy = ant.digTargetY - ant.y;
@@ -124,10 +148,8 @@ function updateWorker(ant, state, idx) {
     ant.angle = Math.atan2(dy, dx) + (Math.random() - 0.5) * 0.25;
 
     const digSpeed = CONFIG.WORKER.speedEmpty * 0.45;
-    const nx = ant.x + Math.cos(ant.angle) * digSpeed;
-    const ny = ant.y + Math.sin(ant.angle) * digSpeed;
-    ant.x = nx;
-    ant.y = ny;
+    ant.x += Math.cos(ant.angle) * digSpeed;
+    ant.y += Math.sin(ant.angle) * digSpeed;
 
     if (Math.random() < 0.35) {
       carveTunnel(state, ant.x, ant.y, 1);
@@ -143,31 +165,43 @@ function updateWorker(ant, state, idx) {
     return;
   }
 
+  const gx = Math.max(0, Math.min(cols - 1, Math.floor(ant.x / CONFIG.CELL)));
+  const gy = Math.max(0, Math.min(rows - 1, Math.floor(ant.y / CONFIG.CELL)));
+
   if (!ant.hasFood) {
-    let bestAngle = ant.angle;
-    let bestVal = 0.02;
-    for (let a = -0.9; a <= 0.9; a += 0.3) {
-      const checkAngle = ant.angle + a;
-      const nx = Math.max(0, Math.min(cols - 1, Math.floor((ant.x + Math.cos(checkAngle) * 16) / CONFIG.CELL)));
-      const ny = Math.max(0, Math.min(rows - 1, Math.floor((ant.y + Math.sin(checkAngle) * 16) / CONFIG.CELL)));
-      const val = pheromone[idx(nx, ny)];
-      if (val > bestVal) {
-        bestVal = val;
-        bestAngle = checkAngle;
-      }
+    // 探索時留下返巢費洛蒙，並循食物費洛蒙找糧
+    if (ant.y < CONFIG.SURFACE_Y) {
+      const distNest = Math.hypot(ant.x - nest.x, ant.y - nest.y);
+      const trailStrength = Math.max(0.06, 0.45 - distNest / 1100);
+      homePheromone[idx(gx, gy)] = Math.max(homePheromone[idx(gx, gy)], trailStrength);
     }
-    ant.angle = bestAngle + (Math.random() - 0.5) * 0.45;
+
+    const { bestAngle } = senseGrid(pheromone, ant, cols, rows, idx);
+    ant.angle = bestAngle + (Math.random() - 0.5) * 0.55;
 
     if (ant.y > CONFIG.SURFACE_Y + 12 && Math.random() < 0.14) {
       ant.angle = -Math.PI / 2 + (Math.random() - 0.5) * 0.7;
     }
   } else {
-    const targetAngle = Math.atan2(nest.y - ant.y, nest.x - ant.x);
-    ant.angle = targetAngle + (Math.random() - 0.5) * 0.25;
+    // 搬運回程：摸索走路（波浪試探 + 隨機轉向 + 輕微循返巢費洛蒙），不走死板直線
+    const sensed = senseGrid(homePheromone, ant, cols, rows, idx);
+    const wave = Math.sin(ant.wobblePhase) * 0.28;
+    const jitter = (Math.random() - 0.5) * 0.65;
+
+    let desiredAngle = ant.angle + wave + jitter;
+    if (sensed.found && Math.random() < 0.55) {
+      // 只有一半機率順著費洛蒙偏一點，且只轉一小步
+      const diff = normalizeAngleDiff(sensed.bestAngle, ant.angle);
+      desiredAngle = ant.angle + diff * 0.22 + wave + jitter * 0.6;
+    } else if (!sensed.found && Math.random() < 0.12) {
+      // 沒聞到味道時偶爾稍微往巢穴方向試探一下，其餘時間繼續摸索
+      const weakHome = Math.atan2(nest.y - ant.y, nest.x - ant.x);
+      desiredAngle = ant.angle + normalizeAngleDiff(weakHome, ant.angle) * 0.18 + jitter;
+    }
+
+    ant.angle += normalizeAngleDiff(desiredAngle, ant.angle) * 0.35;
 
     if (ant.y < CONFIG.SURFACE_Y) {
-      const gx = Math.max(0, Math.min(cols - 1, Math.floor(ant.x / CONFIG.CELL)));
-      const gy = Math.max(0, Math.min(rows - 1, Math.floor(ant.y / CONFIG.CELL)));
       pheromone[idx(gx, gy)] = Math.min(1, pheromone[idx(gx, gy)] + 0.65);
     }
   }
@@ -176,7 +210,6 @@ function updateWorker(ant, state, idx) {
   const nextX = ant.x + Math.cos(ant.angle) * speed;
   const nextY = ant.y + Math.sin(ant.angle) * speed;
 
-  // 平常移動遇到未挖通的地底土塊，若已挖通才走，沒挖通則轉向（只有 digging 狀態才主動開鑿）
   if (nextY >= CONFIG.SURFACE_Y && !isDugAt(state, nextX, nextY)) {
     ant.angle += (Math.random() < 0.5 ? 1 : -1) * (Math.PI * 0.65);
     return;
@@ -190,14 +223,15 @@ function updateWorker(ant, state, idx) {
       if (f.amount > 0 && Math.hypot(ant.x - f.x, ant.y - f.y) < 14) {
         ant.hasFood = true;
         f.amount -= 1;
-        ant.angle += Math.PI;
+        // 撿到食物後隨機偏轉方向開始摸索回巢
+        ant.angle = Math.random() * Math.PI * 2;
         break;
       }
     }
   } else if (Math.hypot(ant.x - nest.x, ant.y - nest.y) < nest.radius + 5) {
     ant.hasFood = false;
     nest.food += 1;
-    ant.angle += Math.PI;
+    ant.angle = Math.random() * Math.PI * 2;
 
     while (nest.food >= CONFIG.NEST.spawnCost && (ants.length + eggs.length) < CONFIG.NEST.maxAnts) {
       nest.food -= CONFIG.NEST.spawnCost;
@@ -216,7 +250,6 @@ function updateWorker(ant, state, idx) {
 function updateSoldier(ant, state) {
   const { enemies, nest } = state;
 
-  // 兵蟻主要在地表索敵與巡邏
   let target = null;
   let minDist = CONFIG.SOLDIER.aggroRange;
   for (const e of enemies) {
@@ -231,12 +264,10 @@ function updateSoldier(ant, state) {
   if (target && ant.y <= CONFIG.SURFACE_Y) {
     ant.angle = Math.atan2(target.y - ant.y, target.x - ant.x);
   } else if (ant.y >= CONFIG.SURFACE_Y) {
-    // 在地底時沿已挖通的通道往巢穴上方出口走
     const exitX = nest.x;
     const exitY = CONFIG.SURFACE_Y - 6;
     ant.angle = Math.atan2(exitY - ant.y, exitX - ant.x) + (Math.random() - 0.5) * 0.35;
   } else {
-    // 在地表巡邏：不要死卡在巢穴中心，保持一定巡邏距離
     const dx = ant.x - nest.x;
     const dy = ant.y - nest.y;
     const distFromNest = Math.hypot(dx, dy);
@@ -253,7 +284,6 @@ function updateSoldier(ant, state) {
   let nextX = ant.x + Math.cos(ant.angle) * speed;
   let nextY = ant.y + Math.sin(ant.angle) * speed;
 
-  // 兵蟻不能挖洞：若下一步在地底且未挖通，嘗試往出口或換方向
   if (nextY >= CONFIG.SURFACE_Y && !isDugAt(state, nextX, nextY)) {
     ant.angle = Math.atan2((CONFIG.SURFACE_Y - 6) - ant.y, nest.x - ant.x) + (Math.random() - 0.5) * 0.8;
     nextX = ant.x + Math.cos(ant.angle) * speed;
@@ -264,7 +294,6 @@ function updateSoldier(ant, state) {
     }
   }
 
-  // 兵蟻在地表時避免停在巢穴正中心
   if (nextY < CONFIG.SURFACE_Y) {
     const dNest = Math.hypot(nextX - nest.x, nextY - nest.y);
     if (dNest < 22) {
