@@ -58,10 +58,10 @@ function initNestNetwork() {
   const nx = CONFIG.NEST.x;
   const sy = CONFIG.SURFACE_Y;
 
-  const c1 = { x: nx, y: sy + 55, rx: 18, ry: 12 };
-  const c2 = { x: nx - 55, y: sy + 115, rx: 20, ry: 13 };
-  const c3 = { x: nx + 65, y: sy + 125, rx: 20, ry: 13 };
-  const c4 = { x: nx, y: sy + 185, rx: 22, ry: 14 };
+  const c1 = { x: nx, y: sy + 55 };
+  const c2 = { x: nx - 55, y: sy + 115 };
+  const c3 = { x: nx + 65, y: sy + 125 };
+  const c4 = { x: nx, y: sy + 185 };
 
   state.chambers = [c1, c2, c3, c4];
   state.links = [
@@ -164,7 +164,7 @@ function draw() {
   ctx.fillStyle = soilGrad;
   ctx.fillRect(0, CONFIG.SURFACE_Y, CONFIG.WIDTH, CONFIG.HEIGHT - CONFIG.SURFACE_Y);
 
-  // 畫已挖開的地下網格通道
+  // 畫已挖開的地下通道（隱藏原本淺咖啡色框線與直線）
   ctx.fillStyle = "#110b07";
   for (let gy = 0; gy < ROWS; gy++) {
     const py = gy * CONFIG.CELL + CONFIG.CELL * 0.5;
@@ -177,38 +177,6 @@ function draw() {
         ctx.fill();
       }
     }
-  }
-
-  // 畫巢狀結構的曲線通道骨架與室壁
-  ctx.save();
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  for (const lk of state.links) {
-    ctx.strokeStyle = "#3b281a";
-    ctx.lineWidth = 11;
-    ctx.beginPath();
-    ctx.moveTo(lk.x1, lk.y1);
-    ctx.quadraticCurveTo(lk.cx, lk.cy, lk.x2, lk.y2);
-    ctx.stroke();
-
-    ctx.strokeStyle = "#120b07";
-    ctx.lineWidth = 8;
-    ctx.beginPath();
-    ctx.moveTo(lk.x1, lk.y1);
-    ctx.quadraticCurveTo(lk.cx, lk.cy, lk.x2, lk.y2);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // 畫地下巢室空間
-  for (const ch of state.chambers) {
-    ctx.fillStyle = "#150e09";
-    ctx.strokeStyle = "#3d2a1c";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.ellipse(ch.x, ch.y, ch.rx || 18, ch.ry || 12, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
   }
 
   // 地表與地底分界線
