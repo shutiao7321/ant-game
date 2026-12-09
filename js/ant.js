@@ -58,18 +58,20 @@ export function carveSegment(state, x1, y1, x2, y2, radiusCells = 2) {
 }
 
 export function spawnEgg(state, role) {
-  let ex = CONFIG.NEST.x + (Math.random() - 0.5) * 70;
-  let ey = CONFIG.SURFACE_Y + 45 + Math.random() * (CONFIG.HEIGHT - CONFIG.SURFACE_Y - 75);
+  // 卵直接放在已挖好的地底巢室中，不移動、也不額外挖洞
+  const fallbackX = CONFIG.NEST.x;
+  const fallbackY = CONFIG.SURFACE_Y + 55;
+  let ex = fallbackX;
+  let ey = fallbackY;
 
   if (state.chambers.length > 0) {
     const ch = state.chambers[Math.floor(Math.random() * state.chambers.length)];
-    ex = ch.x + (Math.random() - 0.5) * 18;
-    ey = ch.y + (Math.random() - 0.5) * 18;
+    ex = ch.x + (Math.random() - 0.5) * 10;
+    ey = ch.y + (Math.random() - 0.5) * 8;
   }
 
   ex = Math.max(24, Math.min(CONFIG.WIDTH - 24, ex));
-  ey = Math.max(CONFIG.SURFACE_Y + 18, Math.min(CONFIG.HEIGHT - 20, ey));
-  carveCircle(state, ex, ey, 2);
+  ey = Math.max(CONFIG.SURFACE_Y + 20, Math.min(CONFIG.HEIGHT - 22, ey));
 
   state.eggs.push({
     x: ex,
@@ -143,7 +145,6 @@ function senseGrid(grid, ant, cols, rows, idx) {
   return { bestAngle, found: bestVal > 0.02 };
 }
 
-// 找有費洛蒙的探測點中「離巢穴最近」的方向
 function senseClosestToNestPheromone(grid, ant, nest, cols, rows, idx) {
   let bestAngle = ant.angle;
   let bestDistToNest = Infinity;
@@ -206,14 +207,24 @@ function updateWorker(ant, state, idx) {
   const gy = Math.max(0, Math.min(rows - 1, Math.floor(ant.y / CONFIG.CELL)));
 
   if (!ant.hasFood) {
-    // 空手工蟻只留返巢費洛蒙，不疊加食物費洛蒙，避免在巢穴附近互相吸住擠成一團
     if (ant.y < CONFIG.SURFACE_Y) {
       const distNest = Math.hypot(ant.x - nest.x, ant.y - nest.y);
       const trailStrength = Math.max(0.05, 0.7 - distNest / 1000);
       homePheromone[idx(gx, gy)] = Math.max(homePheromone[idx(gx, gy)], trailStrength);
     }
 
-    // 輕微散開：若身邊空工蟻太近，稍微往反方向偏一點
+    // 檢查感應範圍內是否有食物，或沿費洛蒙路徑靠近食物
+    let nearbyFood = null;
+    let nearestFoodDist = 75;
+    for (const f of foods) {
+      if (f.amount <= 0) continue;
+      const d = Math.hypot(f.x - ant.x, f.y - ant.y);
+      if (d < nearestFoodDist) {
+        nearestFoodDist = d;
+        nearbyFood = f;
+      }
+    }
+
     let sepX = 0;
     let sepY = 0;
     let nearCount = 0;
@@ -231,17 +242,22 @@ function updateWorker(ant, state, idx) {
     }
 
     const sensedFood = senseGrid(pheromone, ant, cols, rows, idx);
-    const branchOutChance = 0.75; // 較高機率分岔出去探索新區域
-    if (sensedFood.found && Math.random() > branchOutChance) {
-      ant.angle += normalizeAngleDiff(sensedFood.bestAngle, ant.angle) * 0.35 + (Math.random() - 0.5) * 0.4;
+    const branchOutChance = nearbyFood ? 0.12 : 0.65;
+
+    if (nearbyFood) {
+      const toFoodAngle = Math.atan2(nearbyFood.y - ant.y, nearbyFood.x - ant.x);
+      ant.angle += normalizeAngleDiff(toFoodAngle, ant.angle) * 0.55 + (Math.random() - 0.5) * 0.18;
+    } else if (sensedFood.found && Math.random() > branchOutChance) {
+      // 費洛蒙路徑上有食物訊號時，順著費洛蒙往食物方向走
+      ant.angle += normalizeAngleDiff(sensedFood.bestAngle, ant.angle) * 0.48 + (Math.random() - 0.5) * 0.25;
     } else {
-      const branchTurn = (Math.random() < 0.5 ? 1 : -1) * (0.4 + Math.random() * 0.75);
-      ant.angle += Math.sin(ant.wobblePhase) * 0.2 + (sensedFood.found ? branchTurn : (Math.random() - 0.5) * 0.75);
+      const branchTurn = (Math.random() < 0.5 ? 1 : -1) * (0.35 + Math.random() * 0.65);
+      ant.angle += Math.sin(ant.wobblePhase) * 0.18 + (sensedFood.found ? branchTurn : (Math.random() - 0.5) * 0.65);
     }
 
-    if (nearCount > 2) {
+    if (!nearbyFood && nearCount > 2) {
       const awayAngle = Math.atan2(sepY, sepX);
-      ant.angle += normalizeAngleDiff(awayAngle, ant.angle) * 0.22;
+      ant.angle += normalizeAngleDiff(awayAngle, ant.angle) * 0.2;
     }
 
     if (ant.y > CONFIG.SURFACE_Y + 12 && Math.random() < 0.14) {
