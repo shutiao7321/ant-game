@@ -59,20 +59,23 @@ export function carveSegment(state, x1, y1, x2, y2, radiusCells = 1) {
   }
 }
 
-// 建立 6~10 個區塊與區塊間唯一通道（Prim 最小生成樹 + 地表入口）
+// 建立 6~10 個明顯區塊，通道數介於 N-1 到所有相鄰可能通道之間（任兩區塊間最多 1 條通道）
 function getBlockNestPlan(state) {
   if (state._blockPlan) return state._blockPlan;
 
+  // 清掉可能殘留的初始預設巢室
+  state.chambers = [];
+
   const blockCount = 6 + Math.floor(Math.random() * 5); // 6 ~ 10 個區塊
-  const minSpacing = 74;
-  const minX = 65;
-  const maxX = CONFIG.WIDTH - 65;
-  const minY = CONFIG.SURFACE_Y + 36;
-  const maxY = CONFIG.HEIGHT - 38;
+  const minSpacing = 82;
+  const minX = 75;
+  const maxX = CONFIG.WIDTH - 75;
+  const minY = CONFIG.SURFACE_Y + 42;
+  const maxY = CONFIG.HEIGHT - 44;
 
   const blocks = [];
   let attempts = 0;
-  while (blocks.length < blockCount && attempts < 1200) {
+  while (blocks.length < blockCount && attempts < 1500) {
     attempts += 1;
     const bx = minX + Math.random() * (maxX - minX);
     const by = minY + Math.random() * (maxY - minY);
@@ -89,34 +92,33 @@ function getBlockNestPlan(state) {
         id: blocks.length,
         x: bx,
         y: by,
-        radiusCells: 2,
+        radiusCells: 4, // 較大區塊半徑，與窄通道有清楚對比
         carved: false,
       });
     }
   }
 
-  // 若空間受限沒湊滿 6 個，放寬間距補齊至少 6 個
   let fallbackGuard = 0;
-  while (blocks.length < 6 && fallbackGuard < 400) {
+  while (blocks.length < 6 && fallbackGuard < 500) {
     fallbackGuard += 1;
     const bx = minX + Math.random() * (maxX - minX);
     const by = minY + Math.random() * (maxY - minY);
-    if (blocks.every((b) => Math.hypot(b.x - bx, b.y - by) >= 48)) {
+    if (blocks.every((b) => Math.hypot(b.x - bx, b.y - by) >= 56)) {
       blocks.push({
         id: blocks.length,
         x: bx,
         y: by,
-        radiusCells: 2,
+        radiusCells: 4,
         carved: false,
       });
     }
   }
 
-  // 用 Prim 算法串接區塊，保證任意兩區塊間最多只有一條通道
   const connected = new Set([0]);
   const tunnels = [];
   const usedPairs = new Set();
 
+  // 1. 先用 Prim 連通所有區塊（共 N-1 條通道）
   while (connected.size < blocks.length) {
     let bestA = -1;
     let bestB = -1;
@@ -151,6 +153,36 @@ function getBlockNestPlan(state) {
     });
   }
 
+  // 2. 收集其餘尚未連過的區塊對，隨機加一些通道，讓總數落在 (N-1) ~ 所有可能通道之間
+  const extraCandidates = [];
+  for (let i = 0; i < blocks.length; i++) {
+    for (let j = i + 1; j < blocks.length; j++) {
+      const pairKey = `${i}-${j}`;
+      if (usedPairs.has(pairKey)) continue;
+      const dist = Math.hypot(blocks[i].x - blocks[j].x, blocks[i].y - blocks[j].y);
+      extraCandidates.push({ i, j, pairKey, dist });
+    }
+  }
+  extraCandidates.sort((a, b) => a.dist - b.dist);
+
+  const maxExtra = Math.min(extraCandidates.length, Math.max(1, Math.floor(blocks.length * 0.6)));
+  const extraCount = Math.floor(Math.random() * (maxExtra + 1)); // 0 ~ maxExtra
+  for (let k = 0; k < extraCount; k++) {
+    const cand = extraCandidates[k];
+    if (cand.dist > 185) continue;
+    if (Math.random() < 0.65) {
+      usedPairs.add(cand.pairKey);
+      tunnels.push({
+        fromX: blocks[cand.i].x,
+        fromY: blocks[cand.i].y,
+        toX: blocks[cand.j].x,
+        toY: blocks[cand.j].y,
+        radiusCells: 1,
+        carved: false,
+      });
+    }
+  }
+
   // 挑最靠近地表巢穴的區塊接上主入口通道
   let entryBlock = blocks[0];
   let bestEntryDist = Infinity;
@@ -176,8 +208,8 @@ function getBlockNestPlan(state) {
   entranceTunnel.carved = true;
   carveCircle(state, entryBlock.x, entryBlock.y, entryBlock.radiusCells);
   entryBlock.carved = true;
+  state.chambers.push({ x: entryBlock.x, y: entryBlock.y });
 
-  state.chambers = [{ x: entryBlock.x, y: entryBlock.y }];
   state._blockPlan = { blocks, tunnels, entranceTunnel };
   return state._blockPlan;
 }
@@ -185,7 +217,6 @@ function getBlockNestPlan(state) {
 function pickNextDigTask(state) {
   const plan = getBlockNestPlan(state);
 
-  // 優先挖尚未挖通的通道
   const nextTunnel = plan.tunnels.find((t) => !t.carved);
   if (nextTunnel) {
     return {
@@ -199,7 +230,6 @@ function pickNextDigTask(state) {
     };
   }
 
-  // 再挖尚未挖開的區塊
   const nextBlock = plan.blocks.find((b) => !b.carved);
   if (nextBlock) {
     return {
@@ -389,7 +419,7 @@ function updateWorker(ant, state, idx) {
     const dist = Math.hypot(dx, dy);
     ant.angle = Math.atan2(dy, dx);
 
-    const digSpeed = CONFIG.WORKER.speedEmpty * 0.7;
+    const digSpeed = CONFIG.WORKER.speedEmpty * 0.75;
     ant.x += Math.cos(ant.angle) * digSpeed;
     ant.y += Math.sin(ant.angle) * digSpeed;
 
@@ -407,7 +437,7 @@ function updateWorker(ant, state, idx) {
       }
       ant.digging = false;
       ant.digTask = null;
-      ant.digCooldown = 120;
+      ant.digCooldown = 100;
     }
     return;
   }
@@ -547,7 +577,7 @@ function updateWorker(ant, state, idx) {
       spawnEgg(state, role);
     }
 
-    if (ant.digCooldown === 0 && Math.random() < Math.max(CONFIG.WORKER.digChance, 0.45)) {
+    if (ant.digCooldown === 0 && Math.random() < Math.max(CONFIG.WORKER.digChance, 0.5)) {
       const task = pickNextDigTask(state);
       if (task) {
         ant.x = task.fromX;
