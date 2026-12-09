@@ -59,23 +59,23 @@ export function carveSegment(state, x1, y1, x2, y2, radiusCells = 1) {
   }
 }
 
-// 建立 6~10 個明顯區塊，通道數介於 N-1 到所有相鄰可能通道之間（任兩區塊間最多 1 條通道）
+// 建立 6~10 個擴大 5 倍的區塊，通道數介於 N-1 到所有相鄰可能通道之間（任兩區塊間最多 1 條通道）
 function getBlockNestPlan(state) {
   if (state._blockPlan) return state._blockPlan;
 
-  // 清掉可能殘留的初始預設巢室
   state.chambers = [];
 
   const blockCount = 6 + Math.floor(Math.random() * 5); // 6 ~ 10 個區塊
-  const minSpacing = 82;
-  const minX = 75;
-  const maxX = CONFIG.WIDTH - 75;
-  const minY = CONFIG.SURFACE_Y + 42;
-  const maxY = CONFIG.HEIGHT - 44;
+  const chamberRadiusCells = 20; // 原 4 擴大 5 倍
+  const minSpacing = Math.max(115, chamberRadiusCells * CONFIG.CELL * 2 + 24);
+  const minX = 95;
+  const maxX = CONFIG.WIDTH - 95;
+  const minY = CONFIG.SURFACE_Y + 55;
+  const maxY = CONFIG.HEIGHT - 55;
 
   const blocks = [];
   let attempts = 0;
-  while (blocks.length < blockCount && attempts < 1500) {
+  while (blocks.length < blockCount && attempts < 2000) {
     attempts += 1;
     const bx = minX + Math.random() * (maxX - minX);
     const by = minY + Math.random() * (maxY - minY);
@@ -92,23 +92,23 @@ function getBlockNestPlan(state) {
         id: blocks.length,
         x: bx,
         y: by,
-        radiusCells: 4, // 較大區塊半徑，與窄通道有清楚對比
+        radiusCells: chamberRadiusCells,
         carved: false,
       });
     }
   }
 
   let fallbackGuard = 0;
-  while (blocks.length < 6 && fallbackGuard < 500) {
+  while (blocks.length < 6 && fallbackGuard < 600) {
     fallbackGuard += 1;
     const bx = minX + Math.random() * (maxX - minX);
     const by = minY + Math.random() * (maxY - minY);
-    if (blocks.every((b) => Math.hypot(b.x - bx, b.y - by) >= 56)) {
+    if (blocks.every((b) => Math.hypot(b.x - bx, b.y - by) >= 95)) {
       blocks.push({
         id: blocks.length,
         x: bx,
         y: by,
-        radiusCells: 4,
+        radiusCells: chamberRadiusCells,
         carved: false,
       });
     }
@@ -153,7 +153,7 @@ function getBlockNestPlan(state) {
     });
   }
 
-  // 2. 收集其餘尚未連過的區塊對，隨機加一些通道，讓總數落在 (N-1) ~ 所有可能通道之間
+  // 2. 隨機加一些額外通道，使總通道數落在 (N-1) 到所有相鄰可能通道之間
   const extraCandidates = [];
   for (let i = 0; i < blocks.length; i++) {
     for (let j = i + 1; j < blocks.length; j++) {
@@ -166,10 +166,10 @@ function getBlockNestPlan(state) {
   extraCandidates.sort((a, b) => a.dist - b.dist);
 
   const maxExtra = Math.min(extraCandidates.length, Math.max(1, Math.floor(blocks.length * 0.6)));
-  const extraCount = Math.floor(Math.random() * (maxExtra + 1)); // 0 ~ maxExtra
+  const extraCount = Math.floor(Math.random() * (maxExtra + 1));
   for (let k = 0; k < extraCount; k++) {
     const cand = extraCandidates[k];
-    if (cand.dist > 185) continue;
+    if (cand.dist > 260) continue;
     if (Math.random() < 0.65) {
       usedPairs.add(cand.pairKey);
       tunnels.push({
@@ -203,7 +203,7 @@ function getBlockNestPlan(state) {
     carved: false,
   };
 
-  // 先挖主入口通道與首個入口區塊，其餘由工蟻逐步挖開
+  // 開局只打通主入口通道與第一個入口區塊
   carveSegment(state, entranceTunnel.fromX, entranceTunnel.fromY, entranceTunnel.toX, entranceTunnel.toY, 1);
   entranceTunnel.carved = true;
   carveCircle(state, entryBlock.x, entryBlock.y, entryBlock.radiusCells);
@@ -252,9 +252,13 @@ export function spawnEgg(state, role) {
   if (carvedBlocks.length === 0) return;
 
   const blk = carvedBlocks[Math.floor(Math.random() * carvedBlocks.length)];
+  const spreadPx = blk.radiusCells * CONFIG.CELL * 0.45;
+  const angle = Math.random() * Math.PI * 2;
+  const r = Math.random() * spreadPx;
+
   state.eggs.push({
-    x: blk.x,
-    y: blk.y,
+    x: blk.x + Math.cos(angle) * r,
+    y: blk.y + Math.sin(angle) * r,
     role,
     timerFrames: Math.round(CONFIG.NEST.eggHatchSec * CONFIG.FPS),
     maxFrames: Math.round(CONFIG.NEST.eggHatchSec * CONFIG.FPS),
@@ -424,7 +428,7 @@ function updateWorker(ant, state, idx) {
     ant.y += Math.sin(ant.angle) * digSpeed;
 
     if (ant.y >= CONFIG.SURFACE_Y) {
-      carveCircle(state, ant.x, ant.y, task.radiusCells);
+      carveCircle(state, ant.x, ant.y, task.kind === "tunnel" ? 1 : 2);
     }
 
     if (dist <= 6) {

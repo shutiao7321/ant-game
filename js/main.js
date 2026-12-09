@@ -53,33 +53,6 @@ function dropRandomFood() {
   spawnFood(x, y, 55 + Math.floor(Math.random() * 35));
 }
 
-function initNestNetwork() {
-  const nx = CONFIG.NEST.x;
-  const sy = CONFIG.SURFACE_Y;
-
-  const c1 = { x: nx, y: sy + 55 };
-  const c2 = { x: nx - 55, y: sy + 115 };
-  const c3 = { x: nx + 65, y: sy + 125 };
-  const c4 = { x: nx, y: sy + 185 };
-
-  state.chambers = [c1, c2, c3, c4];
-  state.links = [
-    { x1: nx, y1: sy, cx: nx - 4, cy: sy + 28, x2: c1.x, y2: c1.y },
-    { x1: c1.x, y1: c1.y, cx: nx - 32, cy: sy + 82, x2: c2.x, y2: c2.y },
-    { x1: c1.x, y1: c1.y, cx: nx + 38, cy: sy + 88, x2: c3.x, y2: c3.y },
-    { x1: c2.x, y1: c2.y, cx: nx - 28, cy: sy + 152, x2: c4.x, y2: c4.y },
-    { x1: c3.x, y1: c3.y, cx: nx + 36, cy: sy + 158, x2: c4.x, y2: c4.y },
-  ];
-
-  for (const lk of state.links) {
-    carveSegment(state, lk.x1, lk.y1, lk.cx, lk.cy, 2);
-    carveSegment(state, lk.cx, lk.cy, lk.x2, lk.y2, 2);
-  }
-  for (const ch of state.chambers) {
-    carveCircle(state, ch.x, ch.y, 4);
-  }
-}
-
 function initSim() {
   state.nest = { x: CONFIG.NEST.x, y: CONFIG.NEST.y, radius: CONFIG.NEST.radius, food: 0 };
   state.foods = [
@@ -95,8 +68,6 @@ function initSim() {
   state.dug = new Uint8Array(COLS * ROWS);
   state.pheromone = new Float32Array(COLS * ROWS);
   state.ants = [];
-
-  initNestNetwork();
 
   state.dropTimerFrames = Math.round(state.dropIntervalSec * CONFIG.FPS);
   state.enemySpawnTimer = Math.round(9 * CONFIG.FPS);
