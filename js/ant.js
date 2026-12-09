@@ -15,6 +15,7 @@ export function createAnt(x, y, role = "worker") {
     digTargetY: 0,
     digRadiusCells: 2,
     digIsChamber: false,
+    digNodeRef: null,
     digCooldown: 90,
     wobblePhase: Math.random() * Math.PI * 2,
     lastNestDist: Infinity,
@@ -32,7 +33,7 @@ export function isDugAt(state, x, y) {
   return state.dug[gy * state.cols + gx] === 1;
 }
 
-export function carveCircle(state, x, y, radiusCells = 2) {
+export function carveCircle(state, x, y, radiusCells = 1) {
   const gxCenter = Math.floor(x / CONFIG.CELL);
   const gyCenter = Math.floor(y / CONFIG.CELL);
   const rSq = radiusCells * radiusCells;
@@ -51,7 +52,7 @@ export function carveCircle(state, x, y, radiusCells = 2) {
   }
 }
 
-export function carveSegment(state, x1, y1, x2, y2, radiusCells = 2) {
+export function carveSegment(state, x1, y1, x2, y2, radiusCells = 1) {
   const dist = Math.hypot(x2 - x1, y2 - y1);
   const steps = Math.max(1, Math.ceil(dist / 3));
   for (let i = 0; i <= steps; i++) {
@@ -62,36 +63,30 @@ export function carveSegment(state, x1, y1, x2, y2, radiusCells = 2) {
   }
 }
 
-// 產生分層巢室與主幹節點，讓地底挖出有層次、有通道又有房間的巢狀結構
+// 規劃清楚分明的巢狀結構：中央主豎道 + 左右分叉 + 間隔足夠的獨立巢室
 function getNestStructureNodes(state) {
   if (!state._nestNodes) {
     const nestX = CONFIG.NEST.x;
-    const topY = CONFIG.SURFACE_Y + 26;
-    const bottomY = CONFIG.HEIGHT - 34;
+    const topY = CONFIG.SURFACE_Y + 34;
+    const bottomY = CONFIG.HEIGHT - 42;
     const usableH = Math.max(120, bottomY - topY);
 
-    const tiers = [
-      { y: topY + usableH * 0.22, offsets: [-75, 0, 75] },
-      { y: topY + usableH * 0.50, offsets: [-125, -45, 45, 125] },
-      { y: topY + usableH * 0.78, offsets: [-95, 0, 95] },
-    ];
+    const y1 = topY + usableH * 0.25;
+    const y2 = topY + usableH * 0.58;
+    const y3 = topY + usableH * 0.88;
 
-    const nodes = [];
-    tiers.forEach((tier, tIdx) => {
-      tier.offsets.forEach((off, oIdx) => {
-        const x = Math.max(45, Math.min(CONFIG.WIDTH - 45, nestX + off));
-        const y = Math.min(bottomY, tier.y);
-        nodes.push({
-          id: `t${tIdx}_n${oIdx}`,
-          tier: tIdx,
-          x,
-          y,
-          parentX: tIdx === 0 ? nestX : nestX + (off * 0.45),
-          parentY: tIdx === 0 ? CONFIG.SURFACE_Y + 8 : tiers[tIdx - 1].y,
-          carved: false,
-        });
-      });
-    });
+    const nodes = [
+      // 第 1 層：主豎道下方左右兩側巢室
+      { id: "n1_l", tier: 1, x: nestX - 70, y: y1, hubX: nestX, hubY: y1, carved: false },
+      { id: "n1_r", tier: 1, x: nestX + 70, y: y1, hubX: nestX, hubY: y1, carved: false },
+      // 第 2 層：較寬分支上的巢室
+      { id: "n2_l", tier: 2, x: nestX - 135, y: y2, hubX: nestX, hubY: y2, carved: false },
+      { id: "n2_c", tier: 2, x: nestX, y: y2 + 12, hubX: nestX, hubY: y2, carved: false },
+      { id: "n2_r", tier: 2, x: nestX + 135, y: y2, hubX: nestX, hubY: y2, carved: false },
+      // 第 3 層：深層巢室
+      { id: "n3_l", tier: 3, x: nestX - 95, y: Math.min(bottomY, y3), hubX: nestX, hubY: Math.min(bottomY, y3), carved: false },
+      { id: "n3_r", tier: 3, x: Math.min(CONFIG.WIDTH - 45, nestX + 95), y: Math.min(bottomY, y3), hubX: nestX, hubY: Math.min(bottomY, y3), carved: false },
+    ];
 
     state._nestNodes = nodes;
   }
@@ -103,69 +98,31 @@ function pickStructuredDigTask(state) {
   const uncarved = nodes.filter((n) => !n.carved);
 
   if (uncarved.length > 0) {
-    // 優先挖較上層的節點，逐層往下展開巢狀結構
     uncarved.sort((a, b) => a.tier - b.tier);
     const chosen = uncarved[0];
     return {
+      fromX: chosen.hubX,
+      fromY: chosen.hubY,
       tx: chosen.x,
       ty: chosen.y,
-      fromX: chosen.parentX,
-      fromY: chosen.parentY,
-      radiusCells: 3,
+      radiusCells: 2,
       isChamber: true,
       nodeRef: chosen,
     };
   }
 
-  // 所有藍圖節點都挖完後，在既有巢室之間補連接走廊或小側室
-  const base = state.chambers.length > 0
-    ? state.chambers[Math.floor(Math.random() * state.chambers.length)]
-    : { x: CONFIG.NEST.x, y: CONFIG.SURFACE_Y + 50 };
-  const angle = Math.random() * Math.PI * 2;
-  const dist = 36 + Math.random() * 44;
-  return {
-    tx: Math.max(40, Math.min(CONFIG.WIDTH - 40, base.x + Math.cos(angle) * dist)),
-    ty: Math.max(CONFIG.SURFACE_Y + 22, Math.min(CONFIG.HEIGHT - 28, base.y + Math.sin(angle) * dist)),
-    fromX: base.x,
-    fromY: base.y,
-    radiusCells: 2,
-    isChamber: false,
-    nodeRef: null,
-  };
+  return null;
 }
 
 export function spawnEgg(state, role) {
-  const dugCells = [];
-  const nearChamberDugCells = [];
+  // 只在已挖出的巢室中心生成卵
+  const chamberPool = state.chambers.filter((ch) => isDugAt(state, ch.x, ch.y));
+  if (chamberPool.length === 0) return;
 
-  for (let gy = 0; gy < state.rows; gy++) {
-    const py = gy * CONFIG.CELL + CONFIG.CELL * 0.5;
-    if (py < CONFIG.SURFACE_Y + 8) continue;
-
-    for (let gx = 0; gx < state.cols; gx++) {
-      if (state.dug[gy * state.cols + gx] === 1) {
-        const px = gx * CONFIG.CELL + CONFIG.CELL * 0.5;
-        const cellCenter = { x: px, y: py };
-        dugCells.push(cellCenter);
-
-        for (const ch of state.chambers) {
-          if (Math.hypot(px - ch.x, py - ch.y) <= 22) {
-            nearChamberDugCells.push(cellCenter);
-            break;
-          }
-        }
-      }
-    }
-  }
-
-  const pool = nearChamberDugCells.length > 0 ? nearChamberDugCells : dugCells;
-  if (pool.length === 0) return;
-
-  const chosen = pool[Math.floor(Math.random() * pool.length)];
-
+  const ch = chamberPool[Math.floor(Math.random() * chamberPool.length)];
   state.eggs.push({
-    x: chosen.x,
-    y: chosen.y,
+    x: ch.x,
+    y: ch.y,
     role,
     timerFrames: Math.round(CONFIG.NEST.eggHatchSec * CONFIG.FPS),
     maxFrames: Math.round(CONFIG.NEST.eggHatchSec * CONFIG.FPS),
@@ -329,7 +286,7 @@ function updateWorker(ant, state, idx) {
     const dist = Math.hypot(dx, dy);
     ant.angle = Math.atan2(dy, dx);
 
-    const digSpeed = CONFIG.WORKER.speedEmpty * 0.55;
+    const digSpeed = CONFIG.WORKER.speedEmpty * 0.65;
     ant.x += Math.cos(ant.angle) * digSpeed;
     ant.y += Math.sin(ant.angle) * digSpeed;
 
@@ -337,27 +294,14 @@ function updateWorker(ant, state, idx) {
       carveCircle(state, ant.x, ant.y, 1);
     }
 
-    if (dist < 8) {
+    if (dist < 7) {
       if (ant.y >= CONFIG.SURFACE_Y) {
         carveCircle(state, ant.x, ant.y, ant.digRadiusCells);
         if (ant.digIsChamber) {
           state.chambers.push({ x: ant.digTargetX, y: ant.digTargetY });
-          if (state.chambers.length > 14) state.chambers.shift();
         }
         if (ant.digNodeRef) {
           ant.digNodeRef.carved = true;
-          // 順便把同層相鄰節點串起走廊
-          const nodes = getNestStructureNodes(state);
-          const peers = nodes.filter((n) => n.tier === ant.digNodeRef.tier && n.carved && n !== ant.digNodeRef);
-          if (peers.length > 0) {
-            const nearestPeer = peers.reduce((best, p) =>
-              Math.hypot(p.x - ant.digNodeRef.x, p.y - ant.digNodeRef.y) <
-              Math.hypot(best.x - ant.digNodeRef.x, best.y - ant.digNodeRef.y)
-                ? p
-                : best
-            );
-            carveSegment(state, ant.digNodeRef.x, ant.digNodeRef.y, nearestPeer.x, nearestPeer.y, 1);
-          }
         }
       }
       ant.digging = false;
@@ -504,14 +448,19 @@ function updateWorker(ant, state, idx) {
 
     if (ant.digCooldown === 0 && Math.random() < Math.max(CONFIG.WORKER.digChance, 0.35)) {
       const task = pickStructuredDigTask(state);
-      ant.x = task.fromX;
-      ant.y = task.fromY;
-      ant.digging = true;
-      ant.digTargetX = task.tx;
-      ant.digTargetY = task.ty;
-      ant.digRadiusCells = task.radiusCells;
-      ant.digIsChamber = task.isChamber;
-      ant.digNodeRef = task.nodeRef;
+      if (task) {
+        // 先把中央主豎道挖通到該層分叉點，再從分叉點往巢室挖
+        carveSegment(state, nest.x, CONFIG.SURFACE_Y + 6, task.fromX, task.fromY, 1);
+        carveSegment(state, task.fromX, task.fromY, task.tx, task.ty, 1);
+        ant.x = task.fromX;
+        ant.y = task.fromY;
+        ant.digging = true;
+        ant.digTargetX = task.tx;
+        ant.digTargetY = task.ty;
+        ant.digRadiusCells = task.radiusCells;
+        ant.digIsChamber = task.isChamber;
+        ant.digNodeRef = task.nodeRef;
+      }
     }
   }
 }
