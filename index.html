@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Ant Game - Step 2 (Interactive)</title>
+  <title>Ant Game - Step 3 (Auto Food Drop)</title>
   <style>
     body {
       margin: 0;
@@ -64,9 +64,10 @@
 </head>
 <body>
   <div class="hud">
-    <span>工蟻數量：<strong id="antCount">0</strong></span>
+    <span>螞蟻數量：<strong id="antCount">0</strong></span>
     <span>巢穴存糧：<strong id="foodStored">0</strong></span>
     <span>場上食物總量：<strong id="foodRemain">0</strong></span>
+    <span>下次空投：<strong id="nextDrop">5.0s</strong></span>
   </div>
 
   <div class="controls">
@@ -74,6 +75,7 @@
     <button id="btnSpeed1" class="active">1x 速度</button>
     <button id="btnSpeed2">2x 速度</button>
     <button id="btnSpeed5">5x 速度</button>
+    <button id="btnAutoDrop" class="active">🌧 自動降食：開</button>
     <button id="btnReset">🔄 重置模擬</button>
   </div>
 
@@ -86,10 +88,14 @@
       費洛蒙殘留：<span id="valEvap">0.992</span>
       <input id="sliderEvap" type="range" min="0.960" max="0.999" step="0.001" value="0.992" />
     </label>
+    <label>
+      空投間隔：<span id="valDrop">5.0</span>s
+      <input id="sliderDrop" type="range" min="1.5" max="15.0" step="0.5" value="5.0" />
+    </label>
   </div>
 
   <canvas id="sim" width="800" height="500"></canvas>
-  <div class="hint">💡 直接點擊畫布任意位置，即可空投一坨新食物（+60）</div>
+  <div class="hint">💡 每隔一段時間自動降下食物；點擊畫布任意位置也可手動空投（+60）</div>
 
   <script>
     const canvas = document.getElementById("sim");
@@ -98,13 +104,33 @@
     const CELL = 8;
     const COLS = Math.floor(canvas.width / CELL);
     const ROWS = Math.floor(canvas.height / CELL);
+    const FPS = 60;
 
     let paused = false;
     let simSteps = 1;
     let speedMultiplier = 1.0;
     let evaporation = 0.992;
+    let autoDropEnabled = true;
+    let dropIntervalSec = 5.0;
+    let dropTimerFrames = 0;
 
-    let nest, foods, pheromone, ants;
+    let nest, foods, drops, pheromone, ants;
+
+    function spawnFood(x, y, amount = 60) {
+      foods.push({ x, y, amount });
+      drops.push({ x, y, radius: 4, alpha: 0.9 });
+    }
+
+    function dropRandomFood() {
+      const margin = 60;
+      let x, y;
+      do {
+        x = margin + Math.random() * (canvas.width - margin * 2);
+        y = margin + Math.random() * (canvas.height - margin * 2);
+      } while (Math.hypot(x - nest.x, y - nest.y) < 110);
+
+      spawnFood(x, y, 55 + Math.floor(Math.random() * 35));
+    }
 
     function initSim() {
       nest = { x: 110, y: canvas.height / 2, radius: 18, food: 0 };
@@ -113,6 +139,8 @@
         { x: 660, y: 340, amount: 80 },
         { x: 520, y: 250, amount: 60 },
       ];
+      drops = [];
+      dropTimerFrames = Math.round(dropIntervalSec * FPS);
       pheromone = new Float32Array(COLS * ROWS);
       ants = [];
       for (let i = 0; i < 35; i++) {
@@ -130,6 +158,25 @@
     }
 
     function update() {
+      // 定時自動降下食物
+      if (autoDropEnabled) {
+        dropTimerFrames -= 1;
+        if (dropTimerFrames <= 0) {
+          dropRandomFood();
+          dropTimerFrames = Math.round(dropIntervalSec * FPS);
+        }
+      }
+
+      // 更新降落圈圈特效
+      for (let i = drops.length - 1; i >= 0; i--) {
+        drops[i].radius += 1.2;
+        drops[i].alpha -= 0.025;
+        if (drops[i].alpha <= 0) {
+          drops.splice(i, 1);
+        }
+      }
+
+      // 費洛蒙隨時間揮發
       for (let i = 0; i < pheromone.length; i++) {
         pheromone[i] *= evaporation;
         if (pheromone[i] < 0.005) pheromone[i] = 0;
@@ -203,6 +250,7 @@
     function draw() {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
+      // 畫費洛蒙
       for (let gy = 0; gy < ROWS; gy++) {
         for (let gx = 0; gx < COLS; gx++) {
           const p = pheromone[idx(gx, gy)];
@@ -213,6 +261,7 @@
         }
       }
 
+      // 畫食物
       let totalFood = 0;
       for (const f of foods) {
         if (f.amount > 0) {
@@ -225,11 +274,22 @@
         }
       }
 
+      // 畫食物降落波紋
+      for (const d of drops) {
+        ctx.strokeStyle = `rgba(74, 222, 128, ${d.alpha})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, d.radius, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // 畫巢穴
       ctx.fillStyle = "#facc15";
       ctx.beginPath();
       ctx.arc(nest.x, nest.y, nest.radius, 0, Math.PI * 2);
       ctx.fill();
 
+      // 畫螞蟻
       for (const ant of ants) {
         ctx.fillStyle = ant.hasFood ? "#fb923c" : "#f8fafc";
         ctx.beginPath();
@@ -240,6 +300,9 @@
       document.getElementById("antCount").textContent = ants.length;
       document.getElementById("foodStored").textContent = nest.food;
       document.getElementById("foodRemain").textContent = totalFood;
+      document.getElementById("nextDrop").textContent = autoDropEnabled
+        ? `${Math.max(0, dropTimerFrames / FPS).toFixed(1)}s`
+        : "已關閉";
     }
 
     function loop() {
@@ -252,7 +315,6 @@
       requestAnimationFrame(loop);
     }
 
-    // 互動控制綁定
     const btnPause = document.getElementById("btnPause");
     btnPause.addEventListener("click", () => {
       paused = !paused;
@@ -273,6 +335,13 @@
       });
     }
 
+    const btnAutoDrop = document.getElementById("btnAutoDrop");
+    btnAutoDrop.addEventListener("click", () => {
+      autoDropEnabled = !autoDropEnabled;
+      btnAutoDrop.textContent = autoDropEnabled ? "🌧 自動降食：開" : "🌧 自動降食：關";
+      btnAutoDrop.classList.toggle("active", autoDropEnabled);
+    });
+
     document.getElementById("btnReset").addEventListener("click", initSim);
 
     document.getElementById("sliderSpeed").addEventListener("input", (e) => {
@@ -285,12 +354,17 @@
       document.getElementById("valEvap").textContent = evaporation.toFixed(3);
     });
 
-    // 點擊畫布空投食物
+    document.getElementById("sliderDrop").addEventListener("input", (e) => {
+      dropIntervalSec = parseFloat(e.target.value);
+      document.getElementById("valDrop").textContent = dropIntervalSec.toFixed(1);
+      dropTimerFrames = Math.min(dropTimerFrames, Math.round(dropIntervalSec * FPS));
+    });
+
     canvas.addEventListener("click", (e) => {
       const rect = canvas.getBoundingClientRect();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
-      foods.push({ x, y, amount: 60 });
+      spawnFood(x, y, 60);
     });
 
     initSim();
