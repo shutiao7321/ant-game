@@ -11,6 +11,8 @@ export function createAnt(x, y, role = "worker") {
     angle: Math.random() * Math.PI * 2,
     hasFood: false,
     digging: false,
+    digTraveling: false,
+    digTravelFrames: 0,
     digTask: null,
     digStepsLeft: 0,
     digCooldown: 40,
@@ -350,118 +352,91 @@ function getUndergroundExitTarget(state, ant) {
     }
   }
 
-  // 1. 若在已挖通或施工中(progress > 0)通道折線的某個區段附近，沿折線節點往出口方向推進
+  // 1. 若已在入口玄關內，直接朝地表黃色巢穴出口爬出
+  const entryRadiusPx = Math.max(2, entryBlock.carvedRadius) * CONFIG.CELL + 6;
+  if (Math.hypot(ant.x - entryBlock.x, ant.y - entryBlock.y) <= entryRadiusPx) {
+    return { x: state.nest.x, y: CONFIG.SURFACE_Y - 10 };
+  }
+
+  // 2. 若在已挖通或施工中的蜿蜒通道折線上，沿折線節點朝「更靠近出口」的一端前進
   let bestTarget = null;
   let bestSegDist = Infinity;
 
-  const checkPolySegment = (ax, ay, bx, by, targetX, targetY, nextTargetX, nextTargetY) => {
-    const vx = bx - ax;
-    const vy = by - ay;
-    const lenSq = vx * vx + vy * vy || 1;
-    const t = Math.max(0, Math.min(1, ((ant.x - ax) * vx + (ant.y - ay) * vy) / lenSq));
-    const projX = ax + vx * t;
-    const projY = ay + vy * t;
-    const d = Math.hypot(ant.x - projX, ant.y - projY);
-    if (d < bestSegDist) {
-      bestSegDist = d;
-      // 若已非常接近當前轉折點 (< 9px)，直接前瞻下一個目標點，徹底消除轉折處來回震盪
-      const distToTarget = Math.hypot(ant.x - targetX, ant.y - targetY);
-      if (distToTarget < 9 && nextTargetX !== undefined && nextTargetY !== undefined) {
-        bestTarget = { x: nextTargetX, y: nextTargetY };
-      } else {
-        bestTarget = { x: targetX, y: targetY };
-      }
-    }
-  };
-
-  // 入口玄關到地表出口
-  checkPolySegment(
-    plan.entranceTunnel.fromX,
-    plan.entranceTunnel.fromY,
-    plan.entranceTunnel.toX,
-    plan.entranceTunnel.toY,
-    state.nest.x,
-    CONFIG.SURFACE_Y - 10,
-    state.nest.x,
-    CONFIG.SURFACE_Y - 12
-  );
-
-  // 各已挖通或半成品蜿蜒通道的每一段折線
   for (const t of tunnels) {
     if (!t.carved && t.progress <= 0) continue;
 
-    // 判斷回出口方向：若已挖通則看 BFS 父節點；若施工中則原路退回出發端
-    let fromIsParent = true;
+    let goTowardFrom = false;
     if (t.carved) {
-      fromIsParent = parentMap.get(t.toId) === t.fromId;
+      if (parentMap.get(t.toId) === t.fromId) {
+        goTowardFrom = true;
+      } else if (parentMap.get(t.fromId) === t.toId) {
+        goTowardFrom = false;
+      } else {
+        const dFrom = Math.hypot(blocks[t.fromId].x - entryBlock.x, blocks[t.fromId].y - entryBlock.y);
+        const dTo = Math.hypot(blocks[t.toId].x - entryBlock.x, blocks[t.toId].y - entryBlock.y);
+        goTowardFrom = dFrom <= dTo;
+      }
     } else {
-      fromIsParent = t.direction === 1;
+      // 施工到一半的通道，退回原本的出發巢室
+      goTowardFrom = t.direction === 1;
     }
 
     const pts = t.pathData.points;
-    if (fromIsParent) {
-      // 往 pts[0] (fromId) 方向回程
+    if (goTowardFrom) {
       for (let i = 1; i < pts.length; i++) {
-        const nextPt = i >= 2 ? pts[i - 2] : blocks[t.fromId];
-        checkPolySegment(
-          pts[i - 1].x,
-          pts[i - 1].y,
-          pts[i].x,
-          pts[i].y,
-          pts[i - 1].x,
-          pts[i - 1].y,
-          nextPt?.x,
-          nextPt?.y
-        );
+        const vx = pts[i].x - pts[i - 1].x;
+        const vy = pts[i].y - pts[i - 1].y;
+        const lenSq = vx * vx + vy * vy || 1;
+        const projT = Math.max(0, Math.min(1, ((ant.x - pts[i - 1].x) * vx + (ant.y - pts[i - 1].y) * vy) / lenSq));
+        const d = Math.hypot(ant.x - (pts[i - 1].x + vx * projT), ant.y - (pts[i - 1].y + vy * projT));
+        if (d < bestSegDist) {
+          bestSegDist = d;
+          const distNode = Math.hypot(ant.x - pts[i - 1].x, ant.y - pts[i - 1].y);
+          const nextPt = i >= 2 ? pts[i - 2] : blocks[t.fromId];
+          bestTarget = distNode < 9 && nextPt ? { x: nextPt.x, y: nextPt.y } : { x: pts[i - 1].x, y: pts[i - 1].y };
+        }
       }
     } else {
-      // 往 pts[last] (toId) 方向回程
       for (let i = 0; i < pts.length - 1; i++) {
-        const nextPt = i + 2 < pts.length ? pts[i + 2] : blocks[t.toId];
-        checkPolySegment(
-          pts[i].x,
-          pts[i].y,
-          pts[i + 1].x,
-          pts[i + 1].y,
-          pts[i + 1].x,
-          pts[i + 1].y,
-          nextPt?.x,
-          nextPt?.y
-        );
+        const vx = pts[i + 1].x - pts[i].x;
+        const vy = pts[i + 1].y - pts[i].y;
+        const lenSq = vx * vx + vy * vy || 1;
+        const projT = Math.max(0, Math.min(1, ((ant.x - pts[i].x) * vx + (ant.y - pts[i].y) * vy) / lenSq));
+        const d = Math.hypot(ant.x - (pts[i].x + vx * projT), ant.y - (pts[i].y + vy * projT));
+        if (d < bestSegDist) {
+          bestSegDist = d;
+          const distNode = Math.hypot(ant.x - pts[i + 1].x, ant.y - pts[i + 1].y);
+          const nextPt = i + 2 < pts.length ? pts[i + 2] : blocks[t.toId];
+          bestTarget = distNode < 9 && nextPt ? { x: nextPt.x, y: nextPt.y } : { x: pts[i + 1].x, y: pts[i + 1].y };
+        }
       }
     }
   }
 
-  // 2. 若螞蟻在巢室內部，朝通往父節點通道的第一個折線轉折點前進
+  // 3. 若在某個一般巢室內，前往通往父巢室的通道第一個折線節點
   for (const b of blocks) {
     if (!b.carved) continue;
-    const chamberRadiusPx = Math.max(2, b.carvedRadius) * CONFIG.CELL;
-    if (Math.hypot(ant.x - b.x, ant.y - b.y) <= chamberRadiusPx) {
-      if (b.id === entryBlockId) {
-        return { x: state.nest.x, y: CONFIG.SURFACE_Y - 10 };
-      }
-      const nextId = parentMap.get(b.id);
-      if (nextId !== undefined && nextId !== null) {
+    const rPx = Math.max(2, b.carvedRadius) * CONFIG.CELL;
+    if (Math.hypot(ant.x - b.x, ant.y - b.y) <= rPx) {
+      const parentId = parentMap.get(b.id);
+      if (parentId !== undefined && parentId !== null) {
         const linkTunnel = tunnels.find(
-          (t) => t.carved && ((t.fromId === b.id && t.toId === nextId) || (t.toId === b.id && t.fromId === nextId))
+          (t) => t.carved && ((t.fromId === b.id && t.toId === parentId) || (t.toId === b.id && t.fromId === parentId))
         );
         if (linkTunnel) {
           const pts = linkTunnel.pathData.points;
           return linkTunnel.fromId === b.id ? pts[1] : pts[pts.length - 2];
         }
-        if (blocks[nextId]) {
-          return { x: blocks[nextId].x, y: blocks[nextId].y };
-        }
+        if (blocks[parentId]) return { x: blocks[parentId].x, y: blocks[parentId].y };
       }
+      return { x: entryBlock.x, y: entryBlock.y };
     }
   }
 
   return bestTarget || { x: state.nest.x, y: CONFIG.SURFACE_Y - 10 };
 }
 
-// 挑選下一個分批施工任務：
-// 1. 優先集中擴建「已打通但尚未挖滿」的有機巢室（跳過僅作入口玄關的 0 號節點）
-// 2. 當前巢室完工後，才沿著蜿蜒路徑分段開鑿通往下一個巢室的通道（包含第一條往下挖的主通道）
+// 挑選下一個分批挖洞任務：優先集中擴滿已打通的巢室，再往前推進蜿蜒通道
 function pickNextDigTask(state) {
   const plan = getBlockNestPlan(state);
 
@@ -472,6 +447,7 @@ function pickNextDigTask(state) {
     const edgeDist = Math.max(4, growingBlock.carvedRadius * CONFIG.CELL * 0.72);
     return {
       kind: "expand_block",
+      targetBlockId: growingBlock.id,
       startX: growingBlock.x + Math.cos(startAngle) * edgeDist,
       startY: growingBlock.y + Math.sin(startAngle) * edgeDist,
       orbitAngle: startAngle,
@@ -495,6 +471,7 @@ function pickNextDigTask(state) {
       nextTunnel.direction = fromBlk && fromBlk.carved ? 1 : -1;
     }
 
+    const originBlockId = nextTunnel.direction === 1 ? nextTunnel.fromId : nextTunnel.toId;
     const distFromOrigin =
       nextTunnel.direction === 1
         ? nextTunnel.progress
@@ -503,6 +480,7 @@ function pickNextDigTask(state) {
 
     return {
       kind: "tunnel",
+      targetBlockId: originBlockId,
       startX: startPt.x,
       startY: startPt.y,
       toX: nextTunnel.direction === 1 ? nextTunnel.toX : nextTunnel.fromX,
@@ -513,6 +491,125 @@ function pickNextDigTask(state) {
   }
 
   return null;
+}
+
+// 通用地底尋路：引導工蟻從地表一路走過已挖通的蜿蜒通道前往目標巢室（destBlockId）的施工起點
+function getUndergroundTravelWaypoint(state, ant, task) {
+  const plan = getBlockNestPlan(state);
+  const { blocks, tunnels, entryBlockId } = plan;
+  const destBlockId = task.targetBlockId ?? entryBlockId;
+
+  // 若還在入口玄關上方，先下到入口玄關中心
+  const vestibule = blocks[entryBlockId];
+  if (vestibule && ant.y < vestibule.y - 2 && Math.hypot(ant.x - vestibule.x, ant.y - vestibule.y) > 8) {
+    return { x: vestibule.x, y: vestibule.y };
+  }
+
+  // 以 destBlockId 為終點做反向 BFS，建立每個已挖通巢室前往目標巢室的下一跳（nextHopMap）
+  const nextHopMap = new Map();
+  nextHopMap.set(destBlockId, null);
+  const queue = [destBlockId];
+  let head = 0;
+
+  while (head < queue.length) {
+    const curId = queue[head++];
+    for (const t of tunnels) {
+      if (!t.carved) continue;
+      let neighborId = -1;
+      if (t.fromId === curId) neighborId = t.toId;
+      else if (t.toId === curId) neighborId = t.fromId;
+
+      if (neighborId !== -1 && !nextHopMap.has(neighborId) && blocks[neighborId]?.carved) {
+        nextHopMap.set(neighborId, curId);
+        queue.push(neighborId);
+      }
+    }
+  }
+
+  // 1. 若已在目標巢室內部（或正在施工的半成品通道上），直接走向施工起點 startX / startY
+  const destBlk = blocks[destBlockId];
+  if (destBlk) {
+    const destRadiusPx = Math.max(3, destBlk.carvedRadius) * CONFIG.CELL + 6;
+    if (Math.hypot(ant.x - destBlk.x, ant.y - destBlk.y) <= destRadiusPx) {
+      return { x: task.startX, y: task.startY };
+    }
+  }
+  if (task.kind === "tunnel" && task.ref.progress > 0) {
+    const pts = task.ref.pathData.points;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const vx = pts[i + 1].x - pts[i].x;
+      const vy = pts[i + 1].y - pts[i].y;
+      const lenSq = vx * vx + vy * vy || 1;
+      const projT = Math.max(0, Math.min(1, ((ant.x - pts[i].x) * vx + (ant.y - pts[i].y) * vy) / lenSq));
+      const d = Math.hypot(ant.x - (pts[i].x + vx * projT), ant.y - (pts[i].y + vy * projT));
+      if (d <= 12) {
+        return { x: task.startX, y: task.startY };
+      }
+    }
+  }
+
+  // 2. 若正在已挖通通道折線上，沿折線節點朝「更接近 destBlockId」的一端前進
+  let bestWaypoint = null;
+  let bestSegDist = Infinity;
+
+  for (const t of tunnels) {
+    if (!t.carved) continue;
+    const goTowardTo = nextHopMap.get(t.fromId) === t.toId;
+    const goTowardFrom = nextHopMap.get(t.toId) === t.fromId;
+    if (!goTowardTo && !goTowardFrom) continue;
+
+    const pts = t.pathData.points;
+    if (goTowardTo) {
+      for (let i = 0; i < pts.length - 1; i++) {
+        const vx = pts[i + 1].x - pts[i].x;
+        const vy = pts[i + 1].y - pts[i].y;
+        const lenSq = vx * vx + vy * vy || 1;
+        const projT = Math.max(0, Math.min(1, ((ant.x - pts[i].x) * vx + (ant.y - pts[i].y) * vy) / lenSq));
+        const d = Math.hypot(ant.x - (pts[i].x + vx * projT), ant.y - (pts[i].y + vy * projT));
+        if (d < bestSegDist) {
+          bestSegDist = d;
+          const distNode = Math.hypot(ant.x - pts[i + 1].x, ant.y - pts[i + 1].y);
+          const nextPt = i + 2 < pts.length ? pts[i + 2] : blocks[t.toId];
+          bestWaypoint = distNode < 9 && nextPt ? { x: nextPt.x, y: nextPt.y } : { x: pts[i + 1].x, y: pts[i + 1].y };
+        }
+      }
+    } else {
+      for (let i = 1; i < pts.length; i++) {
+        const vx = pts[i].x - pts[i - 1].x;
+        const vy = pts[i].y - pts[i - 1].y;
+        const lenSq = vx * vx + vy * vy || 1;
+        const projT = Math.max(0, Math.min(1, ((ant.x - pts[i - 1].x) * vx + (ant.y - pts[i - 1].y) * vy) / lenSq));
+        const d = Math.hypot(ant.x - (pts[i - 1].x + vx * projT), ant.y - (pts[i - 1].y + vy * projT));
+        if (d < bestSegDist) {
+          bestSegDist = d;
+          const distNode = Math.hypot(ant.x - pts[i - 1].x, ant.y - pts[i - 1].y);
+          const nextPt = i >= 2 ? pts[i - 2] : blocks[t.fromId];
+          bestWaypoint = distNode < 9 && nextPt ? { x: nextPt.x, y: nextPt.y } : { x: pts[i - 1].x, y: pts[i - 1].y };
+        }
+      }
+    }
+  }
+
+  // 3. 若在某個中繼巢室內，前往通往 nextHopId 的通道第一個折線節點
+  for (const b of blocks) {
+    if (!b.carved) continue;
+    const rPx = Math.max(2, b.carvedRadius) * CONFIG.CELL;
+    if (Math.hypot(ant.x - b.x, ant.y - b.y) <= rPx) {
+      const nextId = nextHopMap.get(b.id);
+      if (nextId !== undefined && nextId !== null) {
+        const linkTunnel = tunnels.find(
+          (t) => t.carved && ((t.fromId === b.id && t.toId === nextId) || (t.toId === b.id && t.fromId === nextId))
+        );
+        if (linkTunnel) {
+          const pts = linkTunnel.pathData.points;
+          return linkTunnel.fromId === b.id ? pts[1] : pts[pts.length - 2];
+        }
+        if (blocks[nextId]) return { x: blocks[nextId].x, y: blocks[nextId].y };
+      }
+    }
+  }
+
+  return bestWaypoint || { x: task.startX, y: task.startY };
 }
 
 function findWalkableAngle(state, ant, preferredAngle, speed) {
@@ -697,6 +794,8 @@ function normalizeAngleDiff(target, current) {
 
 function finishWorkerDigShift(ant) {
   ant.digging = false;
+  ant.digTraveling = false;
+  ant.digTravelFrames = 0;
   ant.digTask = null;
   ant.digStepsLeft = 0;
   ant.digCooldown = CONFIG.WORKER.digCooldownFrames;
@@ -705,9 +804,50 @@ function finishWorkerDigShift(ant) {
 function updateWorker(ant, state, idx) {
   const { nest, foods, pheromone, cols, rows, soldierRatio, ants, eggs } = state;
 
-  // 地底分批施工階段：每隻工蟻僅有有限的挖土配額（digStepsLeft），耗盡即收工等下一批接力
+  // 地底分批施工階段（分為 1. 步行前往工地 -> 2. 抵達後實際揮顎開鑿）
   if (ant.digging && ant.digTask) {
     const task = ant.digTask;
+
+    // 若任務在通勤途中已被其他工蟻完工，直接收工返程
+    if ((task.kind === "tunnel" && task.ref.carved) || (task.kind === "expand_block" && task.ref.carvedRadius >= task.ref.radiusCells)) {
+      finishWorkerDigShift(ant);
+      return;
+    }
+
+    // 階段一：從地表入口沿著已挖開的通道慢慢走到施工起點，不瞬移
+    if (ant.digTraveling) {
+      ant.digTravelFrames += 1;
+      if (ant.digTravelFrames > 420) {
+        finishWorkerDigShift(ant);
+        return;
+      }
+
+      const distToSite = Math.hypot(task.startX - ant.x, task.startY - ant.y);
+      if (distToSite <= 10) {
+        ant.digTraveling = false;
+        return;
+      }
+
+      const wp = getUndergroundTravelWaypoint(state, ant, task);
+      const desiredAngle = Math.atan2(wp.y - ant.y, wp.x - ant.x);
+      const walkSpeed = CONFIG.WORKER.speedEmpty * 0.9;
+      const walkable = findWalkableAngle(state, ant, desiredAngle, walkSpeed);
+
+      if (walkable !== null) {
+        ant.angle = walkable;
+        ant.x += Math.cos(ant.angle) * walkSpeed;
+        ant.y += Math.sin(ant.angle) * walkSpeed;
+        ant.stuckFrames = 0;
+      } else {
+        ant.stuckFrames += 1;
+        if (ant.stuckFrames > 35) {
+          finishWorkerDigShift(ant);
+        }
+      }
+      return;
+    }
+
+    // 階段二：已抵達工地，開始消耗本趟施工體力（digStepsLeft）
     const digSpeed = CONFIG.WORKER.speedEmpty * 0.32;
     ant.digStepsLeft -= 1;
 
@@ -966,9 +1106,12 @@ function updateWorker(ant, state, idx) {
     if (ant.digCooldown === 0 && Math.random() < CONFIG.WORKER.digChance) {
       const task = pickNextDigTask(state);
       if (task) {
-        ant.x = task.startX;
-        ant.y = task.startY;
+        // 從地表入口鑽進地底，走通道前往工地，不再直接瞬移
+        ant.x = nest.x;
+        ant.y = CONFIG.SURFACE_Y + 2;
         ant.digging = true;
+        ant.digTraveling = true;
+        ant.digTravelFrames = 0;
         ant.digTask = task;
         ant.digStepsLeft = CONFIG.WORKER.digStepsPerTrip;
       }
