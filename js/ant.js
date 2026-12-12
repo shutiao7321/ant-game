@@ -225,22 +225,24 @@ function updateWorker(ant, state, idx) {
 
     if (ant.digTraveling) {
       ant.digTravelFrames += 1;
-      if (ant.digTravelFrames > 420) {
+      // 放寬通勤上限至 1800 幀（30 秒），避免全螢幕深處巢室路程較長時還沒開挖就超時變回一般工蟻
+      if (ant.digTravelFrames > 1800) {
         finishWorkerDigShift(ant);
         return;
       }
 
       const distToSite = Math.hypot(task.startX - ant.x, task.startY - ant.y);
-      if (distToSite <= 16) {
+      if (distToSite <= 18) {
         ant.x = task.startX;
         ant.y = task.startY;
         ant.digTraveling = false;
+        ant.stuckFrames = 0;
         return;
       }
 
       const wp = getUndergroundTravelWaypoint(state, ant, task);
       const desiredAngle = Math.atan2(wp.y - ant.y, wp.x - ant.x);
-      const travelSpeed = CONFIG.WORKER.speedEmpty * 0.9;
+      const travelSpeed = CONFIG.WORKER.speedEmpty * 0.95;
       const walkable = findWalkableAngle(state, ant, desiredAngle, travelSpeed);
 
       if (walkable !== null) {
@@ -248,15 +250,17 @@ function updateWorker(ant, state, idx) {
         ant.x += Math.cos(ant.angle) * travelSpeed;
         ant.y += Math.sin(ant.angle) * travelSpeed;
         ant.stuckFrames = 0;
-      } else if (distToSite <= 24) {
+      } else if (distToSite <= 28) {
         ant.x = task.startX;
         ant.y = task.startY;
         ant.digTraveling = false;
         ant.stuckFrames = 0;
       } else {
         ant.stuckFrames += 1;
-        if (ant.stuckFrames > 35) {
-          finishWorkerDigShift(ant);
+        // 遇到窄彎角卡住時，平滑朝航點推進一步，不輕易放棄施工任務變回一般工蟻
+        if (ant.stuckFrames > 25) {
+          ant.x += Math.cos(desiredAngle) * travelSpeed;
+          ant.y += Math.sin(desiredAngle) * travelSpeed;
           ant.stuckFrames = 0;
         }
       }
