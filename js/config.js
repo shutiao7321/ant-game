@@ -18,7 +18,9 @@ export const CONFIG = {
     hp: 35,
     speedEmpty: 2.1,
     speedCarry: 1.8,
-    digChance: 0.015,
+    digChance: 0.45,        // 卸糧後接下挖洞任務的機率
+    digStepsPerTrip: 24,    // 單隻工蟻每次接單最多能施工的步數（約 10+ 隻才能挖完一巢）
+    digCooldownFrames: 120, // 完工後的休息冷卻幀數，避免同一隻連續包辦
   },
 
   SOLDIER: {

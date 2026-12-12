@@ -31,6 +31,7 @@ const state = {
   links: [],
   dug: null,
   pheromone: null,
+  _blockPlan: null,
   onEnemyKilled(x, y, amount) {
     spawnFood(x, y, amount, "#f43f5e");
   },
@@ -65,6 +66,7 @@ function initSim() {
   state.eggs = [];
   state.chambers = [];
   state.links = [];
+  state._blockPlan = null;
   state.dug = new Uint8Array(COLS * ROWS);
   state.pheromone = new Float32Array(COLS * ROWS);
   state.ants = [];

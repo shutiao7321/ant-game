@@ -12,6 +12,7 @@ export function createAnt(x, y, role = "worker") {
     hasFood: false,
     digging: false,
     digTask: null,
+    digStepsLeft: 0,
     digCooldown: 40,
     stuckFrames: 0,
     wobblePhase: Math.random() * Math.PI * 2,
@@ -31,12 +32,13 @@ export function isDugAt(state, x, y) {
 }
 
 export function carveCircle(state, x, y, radiusCells = 2) {
+  const rInt = Math.ceil(radiusCells);
   const gxCenter = Math.floor(x / CONFIG.CELL);
   const gyCenter = Math.floor(y / CONFIG.CELL);
   const rSq = radiusCells * radiusCells;
 
-  for (let dy = -radiusCells; dy <= radiusCells; dy++) {
-    for (let dx = -radiusCells; dx <= radiusCells; dx++) {
+  for (let dy = -rInt; dy <= rInt; dy++) {
+    for (let dx = -rInt; dx <= rInt; dx++) {
       if (dx * dx + dy * dy > rSq) continue;
       const gx = gxCenter + dx;
       const gy = gyCenter + dy;
@@ -99,6 +101,7 @@ function getBlockNestPlan(state) {
         y: by,
         radiusCells: chamberRadiusCells,
         carvedRadius: 1,
+        digProgress: 0, // 累積施工進度（需約 10~12 隻工蟻分批累積才滿）
         carved: false,
       });
     }
@@ -116,6 +119,7 @@ function getBlockNestPlan(state) {
         y: by,
         radiusCells: chamberRadiusCells,
         carvedRadius: 1,
+        digProgress: 0,
         carved: false,
       });
     }
@@ -157,6 +161,9 @@ function getBlockNestPlan(state) {
       fromY: blocks[bestA].y,
       toX: blocks[bestB].x,
       toY: blocks[bestB].y,
+      length: bestDist,
+      progress: 0, // 通道已開鑿的累積長度（px）
+      direction: 0, // 0: 未定, 1: from->to, -1: to->from
       radiusCells: 1,
       carved: false,
     });
@@ -188,6 +195,9 @@ function getBlockNestPlan(state) {
         fromY: blocks[cand.i].y,
         toX: blocks[cand.j].x,
         toY: blocks[cand.j].y,
+        length: cand.dist,
+        progress: 0,
+        direction: 0,
         radiusCells: 1,
         carved: false,
       });
@@ -215,9 +225,11 @@ function getBlockNestPlan(state) {
     carved: true,
   };
 
+  // 開局僅打通主入口通道與首個入口巢穴的核心落腳點（半徑 2 格），其餘空間留待工蟻分批擴張
   carveSegment(state, entranceTunnel.fromX, entranceTunnel.fromY, entranceTunnel.toX, entranceTunnel.toY, 1);
   carveCircle(state, entryBlock.x, entryBlock.y, 2);
   entryBlock.carvedRadius = 2;
+  entryBlock.digProgress = 0;
   entryBlock.carved = true;
   state.chambers.push({ x: entryBlock.x, y: entryBlock.y });
 
@@ -225,10 +237,28 @@ function getBlockNestPlan(state) {
   return state._blockPlan;
 }
 
-// 挑選尚未挖通的通道或尚未挖滿的巢穴；優先挑已連通到既有已挖通區塊的任務
+// 挑選下一個分批施工任務：
+// 1. 優先集中擴建「已打通但尚未挖滿」的巢室（需約 10+ 隻工蟻沿邊緣分批擴張）
+// 2. 當前巢室完工後，才分段開鑿通往下一個未開發巢室的通道（每隻只推進一小段）
 function pickNextDigTask(state) {
   const plan = getBlockNestPlan(state);
 
+  // 1. 優先把已經打通但半徑尚未達到目標的巢室逐步挖滿
+  const growingBlock = plan.blocks.find((b) => b.carved && b.carvedRadius < b.radiusCells);
+  if (growingBlock) {
+    const startAngle = Math.random() * Math.PI * 2;
+    const edgeDist = Math.max(4, growingBlock.carvedRadius * CONFIG.CELL * 0.75);
+    return {
+      kind: "expand_block",
+      startX: growingBlock.x + Math.cos(startAngle) * edgeDist,
+      startY: growingBlock.y + Math.sin(startAngle) * edgeDist,
+      orbitAngle: startAngle,
+      orbitDir: Math.random() < 0.5 ? 1 : -1,
+      ref: growingBlock,
+    };
+  }
+
+  // 2. 找一條連接到「已打通巢室」且尚未挖通的通道，從目前進度點接力往前挖
   const connectedUnfinishedTunnel = plan.tunnels.find((t) => {
     if (t.carved) return false;
     const fromBlk = plan.blocks[t.fromId];
@@ -238,44 +268,31 @@ function pickNextDigTask(state) {
 
   const nextTunnel = connectedUnfinishedTunnel || plan.tunnels.find((t) => !t.carved);
   if (nextTunnel) {
-    const fromBlk = plan.blocks[nextTunnel.fromId];
-    const toBlk = plan.blocks[nextTunnel.toId];
-    const startFromA = fromBlk && fromBlk.carved;
+    if (nextTunnel.direction === 0) {
+      const fromBlk = plan.blocks[nextTunnel.fromId];
+      nextTunnel.direction = fromBlk && fromBlk.carved ? 1 : -1;
+    }
+
+    const sx = nextTunnel.direction === 1 ? nextTunnel.fromX : nextTunnel.toX;
+    const sy = nextTunnel.direction === 1 ? nextTunnel.fromY : nextTunnel.toY;
+    const ex = nextTunnel.direction === 1 ? nextTunnel.toX : nextTunnel.fromX;
+    const ey = nextTunnel.direction === 1 ? nextTunnel.toY : nextTunnel.fromY;
+
+    const totalLen = Math.max(1, Math.hypot(ex - sx, ey - sy));
+    const ratio = Math.min(1, nextTunnel.progress / totalLen);
+    const curX = sx + (ex - sx) * ratio;
+    const curY = sy + (ey - sy) * ratio;
+
     return {
       kind: "tunnel",
-      fromX: startFromA ? nextTunnel.fromX : nextTunnel.toX,
-      fromY: startFromA ? nextTunnel.fromY : nextTunnel.toY,
-      toX: startFromA ? nextTunnel.toX : nextTunnel.fromX,
-      toY: startFromA ? nextTunnel.toY : nextTunnel.fromY,
-      radiusCells: nextTunnel.radiusCells,
+      startX: curX,
+      startY: curY,
+      originX: sx,
+      originY: sy,
+      toX: ex,
+      toY: ey,
+      totalLen,
       ref: nextTunnel,
-    };
-  }
-
-  const growingBlock = plan.blocks.find((b) => b.carvedRadius < b.radiusCells);
-  if (growingBlock) {
-    const nextR = Math.min(growingBlock.radiusCells, growingBlock.carvedRadius + 2);
-    return {
-      kind: "expand_block",
-      fromX: growingBlock.x,
-      fromY: growingBlock.y,
-      toX: growingBlock.x,
-      toY: growingBlock.y,
-      targetRadius: nextR,
-      ref: growingBlock,
-    };
-  }
-
-  const uncarvedBlock = plan.blocks.find((b) => !b.carved);
-  if (uncarvedBlock) {
-    return {
-      kind: "block",
-      fromX: uncarvedBlock.x,
-      fromY: uncarvedBlock.y,
-      toX: uncarvedBlock.x,
-      toY: uncarvedBlock.y,
-      targetRadius: 2,
-      ref: uncarvedBlock,
     };
   }
 
@@ -462,52 +479,104 @@ function normalizeAngleDiff(target, current) {
   return diff;
 }
 
+function finishWorkerDigShift(ant) {
+  ant.digging = false;
+  ant.digTask = null;
+  ant.digStepsLeft = 0;
+  ant.digCooldown = CONFIG.WORKER.digCooldownFrames;
+}
+
 function updateWorker(ant, state, idx) {
   const { nest, foods, pheromone, cols, rows, soldierRatio, ants, eggs } = state;
 
+  // 地底分批施工階段：每隻工蟻僅有有限的挖土配額（digStepsLeft），耗盡即收工等下一批接力
   if (ant.digging && ant.digTask) {
     const task = ant.digTask;
-    const dx = task.toX - ant.x;
-    const dy = task.toY - ant.y;
-    const dist = Math.hypot(dx, dy);
-    ant.angle = Math.atan2(dy, dx);
+    const digSpeed = CONFIG.WORKER.speedEmpty * 0.32;
+    ant.digStepsLeft -= 1;
 
-    const digSpeed = CONFIG.WORKER.speedEmpty * 0.45;
-    const stepX = ant.x + Math.cos(ant.angle) * digSpeed;
-    const stepY = ant.y + Math.sin(ant.angle) * digSpeed;
+    if (task.kind === "tunnel") {
+      if (task.ref.carved) {
+        finishWorkerDigShift(ant);
+        return;
+      }
 
-    // 僅沿著自己的任務方向挖開目標路徑，不穿過其他不相干土壁
-    if (stepY >= CONFIG.SURFACE_Y) {
-      carveCircle(state, stepX, stepY, task.kind === "tunnel" ? 1 : 2);
-    }
-    ant.x = stepX;
-    ant.y = stepY;
+      const dx = task.toX - ant.x;
+      const dy = task.toY - ant.y;
+      const dist = Math.hypot(dx, dy);
+      ant.angle = Math.atan2(dy, dx);
 
-    if (dist <= 6) {
-      if (ant.y >= CONFIG.SURFACE_Y) {
-        if (task.kind === "tunnel") {
+      const stepX = ant.x + Math.cos(ant.angle) * digSpeed;
+      const stepY = ant.y + Math.sin(ant.angle) * digSpeed;
+
+      if (stepY >= CONFIG.SURFACE_Y) {
+        carveCircle(state, stepX, stepY, 1);
+      }
+      ant.x = stepX;
+      ant.y = stepY;
+
+      // 更新通道累積進度，方便下一批工蟻直接從斷點接續往前挖
+      const advanced = Math.hypot(ant.x - task.originX, ant.y - task.originY);
+      task.ref.progress = Math.max(task.ref.progress, advanced);
+
+      // 打通終點巢室：僅先挖出半徑 2 格的核心落腳點，後續擴張交給多批工蟻慢慢挖
+      if (dist <= 6 || task.ref.progress >= task.totalLen) {
+        if (ant.y >= CONFIG.SURFACE_Y) {
           carveCircle(state, task.toX, task.toY, 1);
           task.ref.carved = true;
+          task.ref.progress = task.totalLen;
+
           const plan = getBlockNestPlan(state);
           const toBlk = plan.blocks.find((b) => Math.hypot(b.x - task.toX, b.y - task.toY) < 4);
           if (toBlk && !toBlk.carved) {
             toBlk.carved = true;
             toBlk.carvedRadius = 2;
+            toBlk.digProgress = 0;
             carveCircle(state, toBlk.x, toBlk.y, 2);
             state.chambers.push({ x: toBlk.x, y: toBlk.y });
           }
-        } else if (task.kind === "block" || task.kind === "expand_block") {
-          carveCircle(state, task.ref.x, task.ref.y, task.targetRadius);
-          task.ref.carvedRadius = task.targetRadius;
-          if (!task.ref.carved) {
-            task.ref.carved = true;
-            state.chambers.push({ x: task.ref.x, y: task.ref.y });
-          }
         }
+        finishWorkerDigShift(ant);
+        return;
       }
-      ant.digging = false;
-      ant.digTask = null;
-      ant.digCooldown = 60;
+    } else if (task.kind === "expand_block") {
+      const blk = task.ref;
+      if (blk.carvedRadius >= blk.radiusCells) {
+        finishWorkerDigShift(ant);
+        return;
+      }
+
+      // 工蟻沿著目前巢室邊緣弧線移動並啃食土壁，逐步累積巢室擴張進度
+      task.orbitAngle += task.orbitDir * 0.14;
+      const currentEdgePx = Math.max(4, (blk.carvedRadius - 0.5) * CONFIG.CELL);
+      const targetX = blk.x + Math.cos(task.orbitAngle) * currentEdgePx;
+      const targetY = blk.y + Math.sin(task.orbitAngle) * currentEdgePx;
+
+      ant.angle = Math.atan2(targetY - ant.y, targetX - ant.x);
+      ant.x = targetX;
+      ant.y = targetY;
+
+      if (ant.y >= CONFIG.SURFACE_Y) {
+        carveCircle(state, ant.x, ant.y, 1);
+      }
+
+      // 每 2 隻完整工班（約 48 步）才讓半徑擴大 1 格；從 2 格擴滿到 7 格需要約 10~12 隻工蟻
+      blk.digProgress += 1;
+      const stepsPerRadiusCell = CONFIG.WORKER.digStepsPerTrip * 2.2;
+      const targetRadius = Math.min(
+        blk.radiusCells,
+        2 + Math.floor(blk.digProgress / stepsPerRadiusCell)
+      );
+
+      if (targetRadius > blk.carvedRadius) {
+        blk.carvedRadius = targetRadius;
+        carveCircle(state, blk.x, blk.y, blk.carvedRadius);
+      }
+    }
+
+    // 單趟挖土體力耗盡，收工爬回地表，讓其他工蟻接力
+    if (ant.digStepsLeft <= 0) {
+      finishWorkerDigShift(ant);
     }
     return;
   }
@@ -672,13 +741,14 @@ function updateWorker(ant, state, idx) {
       spawnEgg(state, role);
     }
 
-    if (ant.digCooldown === 0 && Math.random() < 0.55) {
+    if (ant.digCooldown === 0 && Math.random() < CONFIG.WORKER.digChance) {
       const task = pickNextDigTask(state);
       if (task) {
-        ant.x = task.fromX;
-        ant.y = task.fromY;
+        ant.x = task.startX;
+        ant.y = task.startY;
         ant.digging = true;
         ant.digTask = task;
+        ant.digStepsLeft = CONFIG.WORKER.digStepsPerTrip;
       }
     }
   }
