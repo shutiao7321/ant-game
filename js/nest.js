@@ -1,3 +1,5 @@
+import { CONFIG } from "./config.js";
+
 // 檢查地底座標是否已挖開（地表以上一律視為可通行；加入微量鄰格容錯，消除斜線通道鋸齒隱形牆）
 export function isDugAt(state, x, y) {
   if (y < CONFIG.SURFACE_Y) return true;
