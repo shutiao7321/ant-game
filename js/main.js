@@ -263,7 +263,7 @@ function draw() {
   ctx.fillStyle = soilGrad;
   ctx.fillRect(0, CONFIG.SURFACE_Y, CONFIG.WIDTH, CONFIG.HEIGHT - CONFIG.SURFACE_Y);
 
-  // 畫已挖開的地下通道（隱藏原本淺咖啡色框線與直線）
+  // 畫已挖開的地下通道（繪製半徑與真實可走網格對齊，杜絕視覺有路但碰撞有隱形牆的落差）
   ctx.fillStyle = "#110b07";
   for (let gy = 0; gy < ROWS; gy++) {
     const py = gy * CONFIG.CELL + CONFIG.CELL * 0.5;
@@ -272,7 +272,7 @@ function draw() {
       if (state.dug[gy * COLS + gx] === 1) {
         const px = gx * CONFIG.CELL + CONFIG.CELL * 0.5;
         ctx.beginPath();
-        ctx.arc(px, py, CONFIG.CELL * 0.95, 0, Math.PI * 2);
+        ctx.arc(px, py, CONFIG.CELL * 0.62, 0, Math.PI * 2);
         ctx.fill();
       }
     }

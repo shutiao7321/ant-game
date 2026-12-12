@@ -1,12 +1,30 @@
-import { CONFIG } from "./config.js";
-
-// 檢查地底座標是否已挖開（地表以上一律視為可通行）
+// 檢查地底座標是否已挖開（地表以上一律視為可通行；加入微量鄰格容錯，消除斜線通道鋸齒隱形牆）
 export function isDugAt(state, x, y) {
   if (y < CONFIG.SURFACE_Y) return true;
+  if (x < 4 || x >= CONFIG.WIDTH - 4 || y >= CONFIG.HEIGHT - 4) return false;
+
   const gx = Math.floor(x / CONFIG.CELL);
   const gy = Math.floor(y / CONFIG.CELL);
-  if (gx < 0 || gx >= state.cols || gy < 0 || gy >= state.rows) return false;
-  return state.dug[gy * state.cols + gx] === 1;
+  if (gx >= 0 && gx < state.cols && gy >= 0 && gy < state.rows) {
+    if (state.dug[gy * state.cols + gx] === 1) return true;
+  }
+
+  // 檢查 1.5px 身體半徑內的四向採樣點，避免斜向通道交界處出現單像素隱形牆
+  const pad = 1.5;
+  const offsets = [
+    [pad, 0],
+    [-pad, 0],
+    [0, pad],
+    [0, -pad],
+  ];
+  for (const [ox, oy] of offsets) {
+    const sx = Math.floor((x + ox) / CONFIG.CELL);
+    const sy = Math.floor((y + oy) / CONFIG.CELL);
+    if (sx >= 0 && sx < state.cols && sy >= 0 && sy < state.rows) {
+      if (state.dug[sy * state.cols + sx] === 1) return true;
+    }
+  }
+  return false;
 }
 
 // 在地底網格挖出圓形區域
@@ -231,7 +249,7 @@ export function getBlockNestPlan(state) {
       length: pathData.totalLen,
       progress: 0,
       direction: bestA === 0 ? 1 : 0,
-      radiusCells: 1.5,
+      radiusCells: 2.1,
       carved: false,
     });
   }
@@ -272,7 +290,7 @@ export function getBlockNestPlan(state) {
         length: pathData.totalLen,
         progress: 0,
         direction: 0,
-        radiusCells: 1.5,
+        radiusCells: 2.1,
         carved: false,
       });
     }
@@ -284,10 +302,10 @@ export function getBlockNestPlan(state) {
     toX: vestibule.x,
     toY: vestibule.y,
     toId: vestibule.id,
-    radiusCells: 1.5,
+    radiusCells: 2.2,
     carved: true,
   };
-  carveSegment(state, entranceTunnel.fromX, entranceTunnel.fromY, entranceTunnel.toX, entranceTunnel.toY, 1.5);
+  carveSegment(state, entranceTunnel.fromX, entranceTunnel.fromY, entranceTunnel.toX, entranceTunnel.toY, 2.2);
   state.chambers.push({ x: vestibule.x, y: vestibule.y });
 
   state._blockPlan = {
@@ -383,7 +401,7 @@ export function expandNestFrontier(state) {
         length: pathData.totalLen,
         progress: 0,
         direction: cand.blk.carved ? 1 : 0,
-        radiusCells: 1.5,
+        radiusCells: 2.1,
         carved: false,
       });
     }

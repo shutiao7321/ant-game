@@ -285,7 +285,7 @@ function updateWorker(ant, state, idx) {
       ant.y = nextPt.y;
 
       if (ant.y >= CONFIG.SURFACE_Y) {
-        const organicR = 1.45 + Math.sin(task.ref.progress * 0.16) * 0.2;
+        const organicR = 2.05 + Math.sin(task.ref.progress * 0.16) * 0.25;
         carveCircle(state, ant.x, ant.y, organicR);
       }
 
