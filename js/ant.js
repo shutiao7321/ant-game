@@ -823,7 +823,9 @@ function updateWorker(ant, state, idx) {
       }
 
       const distToSite = Math.hypot(task.startX - ant.x, task.startY - ant.y);
-      if (distToSite <= 10) {
+      if (distToSite <= 16) {
+        ant.x = task.startX;
+        ant.y = task.startY;
         ant.digTraveling = false;
         return;
       }
@@ -839,6 +841,14 @@ function updateWorker(ant, state, idx) {
         ant.y += Math.sin(ant.angle) * walkSpeed;
         ant.stuckFrames = 0;
       } else {
+        // 若已接近施工前緣且被未挖土壁擋住，直接進入開挖狀態
+        if (distToSite <= 24) {
+          ant.x = task.startX;
+          ant.y = task.startY;
+          ant.digTraveling = false;
+          ant.stuckFrames = 0;
+          return;
+        }
         ant.stuckFrames += 1;
         if (ant.stuckFrames > 35) {
           finishWorkerDigShift(ant);
@@ -857,29 +867,27 @@ function updateWorker(ant, state, idx) {
         return;
       }
 
-      // 沿著蜿蜒折線的前方目標點推進，讓通道呈現自然彎曲
-      const lookAheadDist = Math.min(task.totalLen, task.ref.progress + 10);
+      // 沿著蜿蜒折線的前方目標點推進，並讓螞蟻位置與折線進度同步，避免轉角誤差
+      task.ref.progress = Math.min(task.totalLen, task.ref.progress + digSpeed);
       const distAlongPath =
         task.ref.direction === 1
-          ? lookAheadDist
-          : Math.max(0, task.totalLen - lookAheadDist);
-      const guidePt = getPointAlongTunnel(task.ref, distAlongPath);
+          ? task.ref.progress
+          : Math.max(0, task.totalLen - task.ref.progress);
+      const nextPt = getPointAlongTunnel(task.ref, distAlongPath);
 
-      const dx = guidePt.x - ant.x;
-      const dy = guidePt.y - ant.y;
-      ant.angle = Math.atan2(dy, dx);
-
-      const stepX = ant.x + Math.cos(ant.angle) * digSpeed;
-      const stepY = ant.y + Math.sin(ant.angle) * digSpeed;
-
-      if (stepY >= CONFIG.SURFACE_Y) {
-        // 通道寬度隨位置微幅起伏，保持足夠通行寬度並增加天然岩壁質感
-        const organicWidth = 1.55 + Math.sin(task.ref.progress * 0.18) * 0.15;
-        carveCircle(state, stepX, stepY, organicWidth);
+      const dx = nextPt.x - ant.x;
+      const dy = nextPt.y - ant.y;
+      if (Math.hypot(dx, dy) > 0.01) {
+        ant.angle = Math.atan2(dy, dx);
       }
-      ant.x = stepX;
-      ant.y = stepY;
-      task.ref.progress = Math.min(task.totalLen, task.ref.progress + digSpeed);
+
+      if (nextPt.y >= CONFIG.SURFACE_Y) {
+        // 通道寬度隨位置微幅起伏，保持足夠通行寬度並增加天然岩壁質感
+        const organicWidth = 1.65 + Math.sin(task.ref.progress * 0.18) * 0.15;
+        carveCircle(state, nextPt.x, nextPt.y, organicWidth);
+      }
+      ant.x = nextPt.x;
+      ant.y = nextPt.y;
 
       if (task.ref.progress >= task.totalLen) {
         if (ant.y >= CONFIG.SURFACE_Y) {
