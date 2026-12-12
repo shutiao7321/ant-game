@@ -62,66 +62,149 @@ export function carveSegment(state, x1, y1, x2, y2, radiusCells = 1) {
   }
 }
 
-// 建立 6~10 個不可重疊的適中巢穴，通道數介於 N-1 到所有可能通道之間（任兩區塊間最多 1 條通道）
+// 挖掘有機不規則形狀的巢室（由多個微幅偏移、不同比例的圓團疊合而成，避免標準幾何正圓）
+function carveOrganicChamber(state, blk, scaleRatio = 1) {
+  const maxR = Math.max(2, blk.carvedRadius * scaleRatio);
+  for (const lobe of blk.lobes) {
+    const lx = blk.x + lobe.dx * scaleRatio;
+    const ly = blk.y + lobe.dy * scaleRatio;
+    const lr = Math.max(1.5, lobe.r * (maxR / blk.radiusCells));
+    carveCircle(state, lx, ly, lr);
+  }
+}
+
+// 產生兩點之間自然蜿蜒曲折的路徑點陣列，打破筆直線段幾何感
+function buildOrganicTunnelPoints(x1, y1, x2, y2) {
+  const dist = Math.hypot(x2 - x1, y2 - y1);
+  const segCount = Math.max(3, Math.min(7, Math.round(dist / 34)));
+  const nx = -(y2 - y1) / (dist || 1);
+  const ny = (x2 - x1) / (dist || 1);
+
+  const pts = [{ x: x1, y: y1 }];
+  let prevOffset = 0;
+  for (let i = 1; i < segCount; i++) {
+    const t = i / segCount;
+    const envelope = Math.sin(t * Math.PI); // 兩端收斂、中段擺幅較大
+    const maxSway = Math.min(26, dist * 0.22) * envelope;
+    const offset = prevOffset * 0.45 + (Math.random() * 2 - 1) * maxSway;
+    prevOffset = offset;
+
+    const px = x1 + (x2 - x1) * t + nx * offset;
+    const py = Math.max(CONFIG.SURFACE_Y + 10, Math.min(CONFIG.HEIGHT - 16, y1 + (y2 - y1) * t + ny * offset));
+    pts.push({ x: px, y: py });
+  }
+  pts.push({ x: x2, y: y2 });
+
+  // 計算累積長度表以便分段接力開鑿
+  let totalLen = 0;
+  const cumLengths = [0];
+  for (let i = 1; i < pts.length; i++) {
+    totalLen += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    cumLengths.push(totalLen);
+  }
+  return { points: pts, cumLengths, totalLen: Math.max(1, totalLen) };
+}
+
+// 根據累積進度距離，取得蜿蜒通道上的座標
+function getPointAlongTunnel(tunnel, distAlong) {
+  const { points, cumLengths, totalLen } = tunnel.pathData;
+  const clamped = Math.max(0, Math.min(totalLen, distAlong));
+  for (let i = 1; i < points.length; i++) {
+    if (clamped <= cumLengths[i] || i === points.length - 1) {
+      const segStart = cumLengths[i - 1];
+      const segLen = Math.max(0.001, cumLengths[i] - segStart);
+      const localT = Math.max(0, Math.min(1, (clamped - segStart) / segLen));
+      return {
+        x: points[i - 1].x + (points[i].x - points[i - 1].x) * localT,
+        y: points[i - 1].y + (points[i].y - points[i - 1].y) * localT,
+      };
+    }
+  }
+  return { x: points[points.length - 1].x, y: points[points.length - 1].y };
+}
+
+// 為單一巢室生成自然不規則的團塊結構（扁平育幼室、多葉片不對稱洞穴）
+function createOrganicBlock(id, bx, by, baseRadiusCells) {
+  const lobes = [];
+  const lobeCount = 4 + Math.floor(Math.random() * 4); // 4~7 個大小不一的次凹室
+  const stretchX = 1.15 + Math.random() * 0.45;        // 真實蟻室通常偏橫向扁平
+  const stretchY = 0.65 + Math.random() * 0.35;
+
+  lobes.push({ dx: 0, dy: 0, r: baseRadiusCells * 0.72 });
+  for (let i = 0; i < lobeCount; i++) {
+    const ang = (Math.PI * 2 * i) / lobeCount + (Math.random() - 0.5) * 0.65;
+    const dist = baseRadiusCells * CONFIG.CELL * (0.28 + Math.random() * 0.36);
+    lobes.push({
+      dx: Math.cos(ang) * dist * stretchX,
+      dy: Math.sin(ang) * dist * stretchY,
+      r: baseRadiusCells * (0.45 + Math.random() * 0.38),
+    });
+  }
+
+  return {
+    id,
+    x: bx,
+    y: by,
+    radiusCells: baseRadiusCells,
+    carvedRadius: 1,
+    digProgress: 0,
+    carved: false,
+    isEntranceVestibule: false,
+    lobes,
+  };
+}
+
+// 建立 6~10 個不可重疊的自然不規則巢穴，通道為蜿蜒折線，且主入口通道同樣由工蟻分批慢慢挖開
 function getBlockNestPlan(state) {
   if (state._blockPlan) return state._blockPlan;
 
   state.chambers = [];
 
   const blockCount = 6 + Math.floor(Math.random() * 5); // 6 ~ 10 個巢穴
-  const chamberRadiusCells = 7;
-  const chamberRadiusPx = chamberRadiusCells * CONFIG.CELL;
-  const wallGapPx = 32;
-  const minSpacing = chamberRadiusPx * 2 + wallGapPx;
+  const wallGapPx = 30;
 
-  const minX = 80;
-  const maxX = CONFIG.WIDTH - 80;
-  const minY = CONFIG.SURFACE_Y + 48;
-  const maxY = CONFIG.HEIGHT - 48;
+  const minX = 75;
+  const maxX = CONFIG.WIDTH - 75;
+  const minY = CONFIG.SURFACE_Y + 62;
+  const maxY = CONFIG.HEIGHT - 46;
 
-  const blocks = [];
+  // 0 號區塊為地表出口正下方的「入口玄關」，開局僅挖出極小落腳點（半徑 2 格），主通道需由工蟻慢慢往下挖
+  const vestibule = createOrganicBlock(0, CONFIG.NEST.x, CONFIG.SURFACE_Y + 14, 3.5);
+  vestibule.isEntranceVestibule = true;
+  vestibule.carved = true;
+  vestibule.carvedRadius = 2;
+  carveCircle(state, vestibule.x, vestibule.y, 2);
+
+  const blocks = [vestibule];
   let attempts = 0;
-  while (blocks.length < blockCount && attempts < 2500) {
+  while (blocks.length < blockCount + 1 && attempts < 2800) {
     attempts += 1;
+    const radCells = 5.5 + Math.random() * 3.0; // 巢室大小自然參差 (5.5 ~ 8.5 格)
+    const radPx = radCells * CONFIG.CELL;
     const bx = minX + Math.random() * (maxX - minX);
     const by = minY + Math.random() * (maxY - minY);
 
     let overlaps = false;
     for (const b of blocks) {
-      const reqDist = b.radiusCells * CONFIG.CELL + chamberRadiusPx + wallGapPx;
+      const reqDist = b.radiusCells * CONFIG.CELL + radPx + wallGapPx;
       if (Math.hypot(b.x - bx, b.y - by) < reqDist) {
         overlaps = true;
         break;
       }
     }
     if (!overlaps) {
-      blocks.push({
-        id: blocks.length,
-        x: bx,
-        y: by,
-        radiusCells: chamberRadiusCells,
-        carvedRadius: 1,
-        digProgress: 0, // 累積施工進度（需約 10~12 隻工蟻分批累積才滿）
-        carved: false,
-      });
+      blocks.push(createOrganicBlock(blocks.length, bx, by, radCells));
     }
   }
 
   let fallbackGuard = 0;
-  while (blocks.length < 6 && fallbackGuard < 800) {
+  while (blocks.length < 7 && fallbackGuard < 900) {
     fallbackGuard += 1;
+    const radCells = 6;
     const bx = minX + Math.random() * (maxX - minX);
     const by = minY + Math.random() * (maxY - minY);
-    if (blocks.every((b) => Math.hypot(b.x - bx, b.y - by) >= minSpacing)) {
-      blocks.push({
-        id: blocks.length,
-        x: bx,
-        y: by,
-        radiusCells: chamberRadiusCells,
-        carvedRadius: 1,
-        digProgress: 0,
-        carved: false,
-      });
+    if (blocks.every((b) => Math.hypot(b.x - bx, b.y - by) >= (b.radiusCells + radCells) * CONFIG.CELL + wallGapPx)) {
+      blocks.push(createOrganicBlock(blocks.length, bx, by, radCells));
     }
   }
 
@@ -129,7 +212,7 @@ function getBlockNestPlan(state) {
   const tunnels = [];
   const usedPairs = new Set();
 
-  // 1. Prim 連通所有區塊（N-1 條通道）
+  // 1. Prim 連通所有區塊（含入口玄關 0 號到第一個地底主巢室的通道，同樣由工蟻慢慢挖）
   while (connected.size < blocks.length) {
     let bestA = -1;
     let bestB = -1;
@@ -138,6 +221,8 @@ function getBlockNestPlan(state) {
     for (const aIdx of connected) {
       for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
         if (connected.has(bIdx)) continue;
+        // 入口玄關(0)只連 1 條主通道往下，避免地表正下方放射狀開太多洞
+        if (aIdx === 0 && usedPairs.size > 0) continue;
         const pairKey = `${Math.min(aIdx, bIdx)}-${Math.max(aIdx, bIdx)}`;
         if (usedPairs.has(pairKey)) continue;
         const d = Math.hypot(blocks[aIdx].x - blocks[bIdx].x, blocks[aIdx].y - blocks[bIdx].y);
@@ -154,6 +239,13 @@ function getBlockNestPlan(state) {
     usedPairs.add(pairKey);
     connected.add(bestB);
 
+    const pathData = buildOrganicTunnelPoints(
+      blocks[bestA].x,
+      blocks[bestA].y,
+      blocks[bestB].x,
+      blocks[bestB].y
+    );
+
     tunnels.push({
       fromId: blocks[bestA].id,
       toId: blocks[bestB].id,
@@ -161,17 +253,18 @@ function getBlockNestPlan(state) {
       fromY: blocks[bestA].y,
       toX: blocks[bestB].x,
       toY: blocks[bestB].y,
-      length: bestDist,
-      progress: 0, // 通道已開鑿的累積長度（px）
-      direction: 0, // 0: 未定, 1: from->to, -1: to->from
-      radiusCells: 1.4,
+      pathData,
+      length: pathData.totalLen,
+      progress: 0,
+      direction: bestA === 0 ? 1 : 0, // 從入口玄關出發的通道固定由上往下挖
+      radiusCells: 1.35,
       carved: false,
     });
   }
 
-  // 2. 隨機加一些額外通道，使總數落在 (N-1) 到所有相鄰可能通道之間
+  // 2. 隨機加一些額外蜿蜒通道（排除入口玄關 0 號），使總數落在 (N-1) 到相鄰可連通上限之間
   const extraCandidates = [];
-  for (let i = 0; i < blocks.length; i++) {
+  for (let i = 1; i < blocks.length; i++) {
     for (let j = i + 1; j < blocks.length; j++) {
       const pairKey = `${i}-${j}`;
       if (usedPairs.has(pairKey)) continue;
@@ -181,13 +274,19 @@ function getBlockNestPlan(state) {
   }
   extraCandidates.sort((a, b) => a.dist - b.dist);
 
-  const maxExtra = Math.min(extraCandidates.length, Math.max(1, Math.floor(blocks.length * 0.5)));
+  const maxExtra = Math.min(extraCandidates.length, Math.max(1, Math.floor((blocks.length - 1) * 0.5)));
   const extraCount = Math.floor(Math.random() * (maxExtra + 1));
   for (let k = 0; k < extraCount; k++) {
     const cand = extraCandidates[k];
-    if (cand.dist > 230) continue;
+    if (cand.dist > 240) continue;
     if (Math.random() < 0.65) {
       usedPairs.add(cand.pairKey);
+      const pathData = buildOrganicTunnelPoints(
+        blocks[cand.i].x,
+        blocks[cand.i].y,
+        blocks[cand.j].x,
+        blocks[cand.j].y
+      );
       tunnels.push({
         fromId: blocks[cand.i].id,
         toId: blocks[cand.j].id,
@@ -195,49 +294,33 @@ function getBlockNestPlan(state) {
         fromY: blocks[cand.i].y,
         toX: blocks[cand.j].x,
         toY: blocks[cand.j].y,
-        length: cand.dist,
+        pathData,
+        length: pathData.totalLen,
         progress: 0,
         direction: 0,
-        radiusCells: 1.4,
+        radiusCells: 1.35,
         carved: false,
       });
     }
   }
 
-  // 挑最靠近地表巢穴的區塊接上主入口通道
-  let entryBlock = blocks[0];
-  let bestEntryDist = Infinity;
-  for (const b of blocks) {
-    const d = Math.hypot(b.x - CONFIG.NEST.x, b.y - CONFIG.SURFACE_Y);
-    if (d < bestEntryDist) {
-      bestEntryDist = d;
-      entryBlock = b;
-    }
-  }
-
   const entranceTunnel = {
     fromX: CONFIG.NEST.x,
-    fromY: CONFIG.SURFACE_Y + 4,
-    toX: entryBlock.x,
-    toY: entryBlock.y,
-    toId: entryBlock.id,
-    radiusCells: 1.4,
+    fromY: CONFIG.SURFACE_Y + 2,
+    toX: vestibule.x,
+    toY: vestibule.y,
+    toId: vestibule.id,
+    radiusCells: 1.5,
     carved: true,
   };
+  carveSegment(state, entranceTunnel.fromX, entranceTunnel.fromY, entranceTunnel.toX, entranceTunnel.toY, 1.5);
+  state.chambers.push({ x: vestibule.x, y: vestibule.y });
 
-  // 開局僅打通主入口通道與首個入口巢穴的核心落腳點（半徑 2 格），其餘空間留待工蟻分批擴張
-  carveSegment(state, entranceTunnel.fromX, entranceTunnel.fromY, entranceTunnel.toX, entranceTunnel.toY, 1.4);
-  carveCircle(state, entryBlock.x, entryBlock.y, 2);
-  entryBlock.carvedRadius = 2;
-  entryBlock.digProgress = 0;
-  entryBlock.carved = true;
-  state.chambers.push({ x: entryBlock.x, y: entryBlock.y });
-
-  state._blockPlan = { blocks, tunnels, entranceTunnel, entryBlockId: entryBlock.id };
+  state._blockPlan = { blocks, tunnels, entranceTunnel, entryBlockId: vestibule.id };
   return state._blockPlan;
 }
 
-// 計算地底螞蟻（閒置工蟻／兵蟻）沿著已挖通巢室與通道返回地表出口的下一個導航目標點
+// 計算地底螞蟻（閒置工蟻／兵蟻）沿著蜿蜒通道折線與有機巢室返回地表出口的下一個導航目標點
 function getUndergroundExitTarget(state, ant) {
   const plan = getBlockNestPlan(state);
   const { blocks, tunnels, entryBlockId } = plan;
@@ -246,7 +329,7 @@ function getUndergroundExitTarget(state, ant) {
     return { x: state.nest.x, y: CONFIG.SURFACE_Y - 10 };
   }
 
-  // BFS 建立各已挖通巢室回到 entryBlock 的最短路徑父節點
+  // BFS 建立各已挖通巢室回到入口玄關 (entryBlockId = 0) 的最短路徑父節點
   const parentMap = new Map();
   parentMap.set(entryBlockId, null);
   const queue = [entryBlockId];
@@ -267,26 +350,11 @@ function getUndergroundExitTarget(state, ant) {
     }
   }
 
-  // 1. 檢查螞蟻是否正處於某個已挖通的巢室範圍內
-  for (const b of blocks) {
-    if (!b.carved) continue;
-    const chamberRadiusPx = Math.max(2, b.carvedRadius) * CONFIG.CELL;
-    if (Math.hypot(ant.x - b.x, ant.y - b.y) <= chamberRadiusPx) {
-      if (b.id === entryBlockId) {
-        return { x: state.nest.x, y: CONFIG.SURFACE_Y - 10 };
-      }
-      const nextId = parentMap.get(b.id);
-      if (nextId !== undefined && nextId !== null && blocks[nextId]) {
-        return { x: blocks[nextId].x, y: blocks[nextId].y };
-      }
-    }
-  }
-
-  // 2. 若在通道中，找出距離最近的已挖通通道（含主入口通道），朝較靠近出口的一端前進
+  // 1. 若在已挖通通道折線的某個區段附近，沿折線節點往出口方向推進
   let bestTarget = null;
   let bestSegDist = Infinity;
 
-  const checkSegment = (ax, ay, bx, by, targetX, targetY) => {
+  const checkPolySegment = (ax, ay, bx, by, targetX, targetY) => {
     const vx = bx - ax;
     const vy = by - ay;
     const lenSq = vx * vx + vy * vy || 1;
@@ -300,8 +368,8 @@ function getUndergroundExitTarget(state, ant) {
     }
   };
 
-  // 主入口通道：往地表出口前進
-  checkSegment(
+  // 入口玄關到地表出口
+  checkPolySegment(
     plan.entranceTunnel.fromX,
     plan.entranceTunnel.fromY,
     plan.entranceTunnel.toX,
@@ -310,13 +378,45 @@ function getUndergroundExitTarget(state, ant) {
     CONFIG.SURFACE_Y - 10
   );
 
-  // 各已挖通巢室間通道：往父節點（較靠近 entryBlock）那一端前進
+  // 各已挖通蜿蜒通道的每一段折線
   for (const t of tunnels) {
     if (!t.carved) continue;
     const fromIsParent = parentMap.get(t.toId) === t.fromId;
-    const targetBlk = fromIsParent ? blocks[t.fromId] : blocks[t.toId];
-    if (targetBlk) {
-      checkSegment(t.fromX, t.fromY, t.toX, t.toY, targetBlk.x, targetBlk.y);
+    const pts = t.pathData.points;
+    if (fromIsParent) {
+      // 往 pts[0] (fromId) 方向回程
+      for (let i = 1; i < pts.length; i++) {
+        checkPolySegment(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, pts[i - 1].x, pts[i - 1].y);
+      }
+    } else {
+      // 往 pts[last] (toId) 方向回程
+      for (let i = 0; i < pts.length - 1; i++) {
+        checkPolySegment(pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, pts[i + 1].x, pts[i + 1].y);
+      }
+    }
+  }
+
+  // 2. 若螞蟻在巢室內部，朝通往父節點通道的第一個折線轉折點前進
+  for (const b of blocks) {
+    if (!b.carved) continue;
+    const chamberRadiusPx = Math.max(2, b.carvedRadius) * CONFIG.CELL;
+    if (Math.hypot(ant.x - b.x, ant.y - b.y) <= chamberRadiusPx) {
+      if (b.id === entryBlockId) {
+        return { x: state.nest.x, y: CONFIG.SURFACE_Y - 10 };
+      }
+      const nextId = parentMap.get(b.id);
+      if (nextId !== undefined && nextId !== null) {
+        const linkTunnel = tunnels.find(
+          (t) => t.carved && ((t.fromId === b.id && t.toId === nextId) || (t.toId === b.id && t.fromId === nextId))
+        );
+        if (linkTunnel) {
+          const pts = linkTunnel.pathData.points;
+          return linkTunnel.fromId === b.id ? pts[1] : pts[pts.length - 2];
+        }
+        if (blocks[nextId]) {
+          return { x: blocks[nextId].x, y: blocks[nextId].y };
+        }
+      }
     }
   }
 
@@ -324,16 +424,16 @@ function getUndergroundExitTarget(state, ant) {
 }
 
 // 挑選下一個分批施工任務：
-// 1. 優先集中擴建「已打通但尚未挖滿」的巢室（需約 10+ 隻工蟻沿邊緣分批擴張）
-// 2. 當前巢室完工後，才分段開鑿通往下一個未開發巢室的通道（每隻只推進一小段）
+// 1. 優先集中擴建「已打通但尚未挖滿」的有機巢室（跳過僅作入口玄關的 0 號節點）
+// 2. 當前巢室完工後，才沿著蜿蜒路徑分段開鑿通往下一個巢室的通道（包含第一條往下挖的主通道）
 function pickNextDigTask(state) {
   const plan = getBlockNestPlan(state);
 
   // 1. 優先把已經打通但半徑尚未達到目標的巢室逐步挖滿
-  const growingBlock = plan.blocks.find((b) => b.carved && b.carvedRadius < b.radiusCells);
+  const growingBlock = plan.blocks.find((b) => !b.isEntranceVestibule && b.carved && b.carvedRadius < b.radiusCells);
   if (growingBlock) {
     const startAngle = Math.random() * Math.PI * 2;
-    const edgeDist = Math.max(4, growingBlock.carvedRadius * CONFIG.CELL * 0.75);
+    const edgeDist = Math.max(4, growingBlock.carvedRadius * CONFIG.CELL * 0.72);
     return {
       kind: "expand_block",
       startX: growingBlock.x + Math.cos(startAngle) * edgeDist,
@@ -344,7 +444,7 @@ function pickNextDigTask(state) {
     };
   }
 
-  // 2. 找一條連接到「已打通巢室」且尚未挖通的通道，從目前進度點接力往前挖
+  // 2. 找一條連接到「已打通巢室/入口玄關」且尚未挖通的蜿蜒通道，從目前進度點接力往前挖
   const connectedUnfinishedTunnel = plan.tunnels.find((t) => {
     if (t.carved) return false;
     const fromBlk = plan.blocks[t.fromId];
@@ -359,25 +459,19 @@ function pickNextDigTask(state) {
       nextTunnel.direction = fromBlk && fromBlk.carved ? 1 : -1;
     }
 
-    const sx = nextTunnel.direction === 1 ? nextTunnel.fromX : nextTunnel.toX;
-    const sy = nextTunnel.direction === 1 ? nextTunnel.fromY : nextTunnel.toY;
-    const ex = nextTunnel.direction === 1 ? nextTunnel.toX : nextTunnel.fromX;
-    const ey = nextTunnel.direction === 1 ? nextTunnel.toY : nextTunnel.fromY;
-
-    const totalLen = Math.max(1, Math.hypot(ex - sx, ey - sy));
-    const ratio = Math.min(1, nextTunnel.progress / totalLen);
-    const curX = sx + (ex - sx) * ratio;
-    const curY = sy + (ey - sy) * ratio;
+    const distFromOrigin =
+      nextTunnel.direction === 1
+        ? nextTunnel.progress
+        : Math.max(0, nextTunnel.length - nextTunnel.progress);
+    const startPt = getPointAlongTunnel(nextTunnel, distFromOrigin);
 
     return {
       kind: "tunnel",
-      startX: curX,
-      startY: curY,
-      originX: sx,
-      originY: sy,
-      toX: ex,
-      toY: ey,
-      totalLen,
+      startX: startPt.x,
+      startY: startPt.y,
+      toX: nextTunnel.direction === 1 ? nextTunnel.toX : nextTunnel.fromX,
+      toY: nextTunnel.direction === 1 ? nextTunnel.toY : nextTunnel.fromY,
+      totalLen: nextTunnel.length,
       ref: nextTunnel,
     };
   }
@@ -587,26 +681,35 @@ function updateWorker(ant, state, idx) {
         return;
       }
 
-      const dx = task.toX - ant.x;
-      const dy = task.toY - ant.y;
-      const dist = Math.hypot(dx, dy);
+      // 沿著蜿蜒折線的前方目標點推進，讓通道呈現自然彎曲
+      const lookAheadDist = Math.min(task.totalLen, task.ref.progress + 10);
+      const distAlongPath =
+        task.ref.direction === 1
+          ? lookAheadDist
+          : Math.max(0, task.totalLen - lookAheadDist);
+      const guidePt = getPointAlongTunnel(task.ref, distAlongPath);
+
+      const dx = guidePt.x - ant.x;
+      const dy = guidePt.y - ant.y;
       ant.angle = Math.atan2(dy, dx);
 
       const stepX = ant.x + Math.cos(ant.angle) * digSpeed;
       const stepY = ant.y + Math.sin(ant.angle) * digSpeed;
 
       if (stepY >= CONFIG.SURFACE_Y) {
-        carveCircle(state, stepX, stepY, 1.4);
+        // 通道寬度隨位置微幅起伏，增加天然岩壁質感
+        const organicWidth = 1.25 + Math.sin(task.ref.progress * 0.18) * 0.25;
+        carveCircle(state, stepX, stepY, organicWidth);
       }
       ant.x = stepX;
       ant.y = stepY;
 
-      // 更新通道累積進度，方便下一批工蟻直接從斷點接續往前挖
-      const advanced = Math.hypot(ant.x - task.originX, ant.y - task.originY);
-      task.ref.progress = Math.max(task.ref.progress, advanced);
+      // 推進通道累積進度（每趟約前進 16px，長通道與主入口通道皆需多隻工蟻接力完成）
+      task.ref.progress += digSpeed;
+      const endDist = Math.hypot(task.toX - ant.x, task.toY - ant.y);
 
-      // 打通終點巢室：僅先挖出半徑 2 格的核心落腳點，後續擴張交給多批工蟻慢慢挖
-      if (dist <= 6 || task.ref.progress >= task.totalLen) {
+      // 打通終點巢室：僅先挖出有機形狀的核心小空腔，後續擴張交給多批工蟻慢慢挖
+      if (endDist <= 6 || task.ref.progress >= task.totalLen) {
         if (ant.y >= CONFIG.SURFACE_Y) {
           carveCircle(state, task.toX, task.toY, 1.4);
           task.ref.carved = true;
@@ -616,9 +719,9 @@ function updateWorker(ant, state, idx) {
           const toBlk = plan.blocks.find((b) => Math.hypot(b.x - task.toX, b.y - task.toY) < 4);
           if (toBlk && !toBlk.carved) {
             toBlk.carved = true;
-            toBlk.carvedRadius = 2;
+            toBlk.carvedRadius = 2.2;
             toBlk.digProgress = 0;
-            carveCircle(state, toBlk.x, toBlk.y, 2);
+            carveOrganicChamber(state, toBlk);
             state.chambers.push({ x: toBlk.x, y: toBlk.y });
           }
         }
@@ -632,31 +735,32 @@ function updateWorker(ant, state, idx) {
         return;
       }
 
-      // 工蟻沿著目前巢室邊緣弧線移動並啃食土壁，逐步累積巢室擴張進度
+      // 工蟻沿著不規則巢室邊緣弧線移動並啃食土壁，逐步擴張有機洞穴
       task.orbitAngle += task.orbitDir * 0.14;
-      const currentEdgePx = Math.max(4, (blk.carvedRadius - 0.5) * CONFIG.CELL);
-      const targetX = blk.x + Math.cos(task.orbitAngle) * currentEdgePx;
-      const targetY = blk.y + Math.sin(task.orbitAngle) * currentEdgePx;
+      const wobble = 1 + Math.sin(task.orbitAngle * 3 + blk.id) * 0.18;
+      const currentEdgePx = Math.max(4, (blk.carvedRadius - 0.5) * CONFIG.CELL * wobble);
+      const targetX = blk.x + Math.cos(task.orbitAngle) * currentEdgePx * 1.15;
+      const targetY = blk.y + Math.sin(task.orbitAngle) * currentEdgePx * 0.85;
 
       ant.angle = Math.atan2(targetY - ant.y, targetX - ant.x);
       ant.x = targetX;
       ant.y = targetY;
 
       if (ant.y >= CONFIG.SURFACE_Y) {
-        carveCircle(state, ant.x, ant.y, 1);
+        carveCircle(state, ant.x, ant.y, 1.1);
       }
 
-      // 每 2 隻完整工班（約 48 步）才讓半徑擴大 1 格；從 2 格擴滿到 7 格需要約 10~12 隻工蟻
+      // 每 2 隻完整工班才讓半徑擴大 1 格；從初始小洞擴滿需要約 10~12 隻工蟻
       blk.digProgress += 1;
       const stepsPerRadiusCell = CONFIG.WORKER.digStepsPerTrip * 2.2;
       const targetRadius = Math.min(
         blk.radiusCells,
-        2 + Math.floor(blk.digProgress / stepsPerRadiusCell)
+        2.2 + Math.floor(blk.digProgress / stepsPerRadiusCell)
       );
 
       if (targetRadius > blk.carvedRadius) {
         blk.carvedRadius = targetRadius;
-        carveCircle(state, blk.x, blk.y, blk.carvedRadius);
+        carveOrganicChamber(state, blk);
       }
     }
 

@@ -6,7 +6,7 @@ export const CONFIG = {
   FPS: 60,
 
   NEST: {
-    x: 150,
+    x: 480, // 移至畫布水平正中央 (WIDTH / 2)
     y: 336,
     radius: 18,
     spawnCost: 10,
@@ -30,7 +30,7 @@ export const CONFIG = {
     aggroRange: 175,
     attackRange: 14,
     patrolMinDist: 45,
-    patrolMaxDist: 420,
+    patrolMaxDist: 460,
   },
 
   ENEMY: {
