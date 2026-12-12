@@ -34,6 +34,7 @@ export function carveCircle(state, x, y, radiusCells = 2) {
   const gxCenter = Math.floor(x / CONFIG.CELL);
   const gyCenter = Math.floor(y / CONFIG.CELL);
   const rSq = radiusCells * radiusCells;
+  let changed = false;
 
   for (let dy = -rInt; dy <= rInt; dy++) {
     for (let dx = -rInt; dx <= rInt; dx++) {
@@ -42,10 +43,17 @@ export function carveCircle(state, x, y, radiusCells = 2) {
       const gy = gyCenter + dy;
       if (gx >= 0 && gx < state.cols && gy >= 0 && gy < state.rows) {
         if (gy * CONFIG.CELL >= CONFIG.SURFACE_Y) {
-          state.dug[gy * state.cols + gx] = 1;
+          const idx = gy * state.cols + gx;
+          if (state.dug[idx] === 0) {
+            state.dug[idx] = 1;
+            changed = true;
+          }
         }
       }
     }
+  }
+  if (changed) {
+    state._flowDirty = true;
   }
 }
 
@@ -489,113 +497,113 @@ export function pickNextDigTask(state) {
   return null;
 }
 
-// 計算地底螞蟻返回地表出口的下一個導航目標點
-export function getUndergroundExitTarget(state, ant) {
-  const plan = getBlockNestPlan(state);
-  const { blocks, tunnels, entryBlockId } = plan;
-  const entryBlock = blocks[entryBlockId];
-  if (!entryBlock) {
-    return { x: state.nest.x, y: CONFIG.SURFACE_Y - 10 };
+// 計算地底螞蟻返回地表出口的下一個導航目標點（改用基於真實 dug 網格的 BFS 距離流場，100% 零死角）
+function ensureExitFlowField(state) {
+  const { cols, rows, dug, nest } = state;
+  const total = cols * rows;
+  if (!state._exitDistField || state._exitDistField.length !== total) {
+    state._exitDistField = new Int32Array(total);
+    state._flowDirty = true;
   }
+  if (!state._flowDirty) return state._exitDistField;
 
-  const parentMap = new Map();
-  parentMap.set(entryBlockId, null);
-  const queue = [entryBlockId];
+  const distField = state._exitDistField;
+  distField.fill(999999);
+
+  const queue = new Int32Array(total);
   let head = 0;
+  let tail = 0;
 
-  while (head < queue.length) {
-    const curId = queue[head++];
-    for (const t of tunnels) {
-      if (!t.carved) continue;
-      let neighborId = -1;
-      if (t.fromId === curId) neighborId = t.toId;
-      else if (t.toId === curId) neighborId = t.fromId;
-
-      if (neighborId !== -1 && !parentMap.has(neighborId) && blocks[neighborId]?.carved) {
-        parentMap.set(neighborId, curId);
-        queue.push(neighborId);
+  // 將地表交界處所有已挖開的入口格子設為起點（距離 = 0）
+  const surfaceGy = Math.max(0, Math.floor(CONFIG.SURFACE_Y / CONFIG.CELL));
+  for (let gy = surfaceGy; gy <= Math.min(rows - 1, surfaceGy + 3); gy++) {
+    for (let gx = 0; gx < cols; gx++) {
+      const idx = gy * cols + gx;
+      if (dug[idx] === 1) {
+        distField[idx] = 0;
+        queue[tail++] = idx;
       }
     }
   }
 
-  const entryRadiusPx = Math.max(2, entryBlock.carvedRadius) * CONFIG.CELL + 6;
-  if (Math.hypot(ant.x - entryBlock.x, ant.y - entryBlock.y) <= entryRadiusPx) {
-    return { x: state.nest.x, y: CONFIG.SURFACE_Y - 10 };
+  // 若入口尚未接通，將正中央入口附近設為種子
+  if (tail === 0) {
+    const cx = Math.max(0, Math.min(cols - 1, Math.floor(nest.x / CONFIG.CELL)));
+    const idx = surfaceGy * cols + cx;
+    distField[idx] = 0;
+    queue[tail++] = idx;
   }
 
-  let bestTarget = null;
-  let bestSegDist = Infinity;
+  const dirs = [
+    [1, 0], [-1, 0], [0, 1], [0, -1],
+    [1, 1], [1, -1], [-1, 1], [-1, -1],
+  ];
 
-  for (const t of tunnels) {
-    if (!t.carved && t.progress <= 0) continue;
+  while (head < tail) {
+    const curIdx = queue[head++];
+    const cx = curIdx % cols;
+    const cy = (curIdx - cx) / cols;
+    const nextDist = distField[curIdx] + 1;
 
-    let goTowardFrom = false;
-    if (t.carved) {
-      if (parentMap.get(t.toId) === t.fromId) {
-        goTowardFrom = true;
-      } else if (parentMap.get(t.fromId) === t.toId) {
-        goTowardFrom = false;
-      } else {
-        const dFrom = Math.hypot(blocks[t.fromId].x - entryBlock.x, blocks[t.fromId].y - entryBlock.y);
-        const dTo = Math.hypot(blocks[t.toId].x - entryBlock.x, blocks[t.toId].y - entryBlock.y);
-        goTowardFrom = dFrom <= dTo;
-      }
-    } else {
-      goTowardFrom = t.direction === 1;
-    }
-
-    const pts = t.pathData.points;
-    if (goTowardFrom) {
-      for (let i = 1; i < pts.length; i++) {
-        const vx = pts[i].x - pts[i - 1].x;
-        const vy = pts[i].y - pts[i - 1].y;
-        const lenSq = vx * vx + vy * vy || 1;
-        const projT = Math.max(0, Math.min(1, ((ant.x - pts[i - 1].x) * vx + (ant.y - pts[i - 1].y) * vy) / lenSq));
-        const d = Math.hypot(ant.x - (pts[i - 1].x + vx * projT), ant.y - (pts[i - 1].y + vy * projT));
-        if (d < bestSegDist) {
-          bestSegDist = d;
-          const distNode = Math.hypot(ant.x - pts[i - 1].x, ant.y - pts[i - 1].y);
-          const nextPt = i >= 2 ? pts[i - 2] : blocks[t.fromId];
-          bestTarget = distNode < 9 && nextPt ? { x: nextPt.x, y: nextPt.y } : { x: pts[i - 1].x, y: pts[i - 1].y };
-        }
-      }
-    } else {
-      for (let i = 0; i < pts.length - 1; i++) {
-        const vx = pts[i + 1].x - pts[i].x;
-        const vy = pts[i + 1].y - pts[i].y;
-        const lenSq = vx * vx + vy * vy || 1;
-        const projT = Math.max(0, Math.min(1, ((ant.x - pts[i].x) * vx + (ant.y - pts[i].y) * vy) / lenSq));
-        const d = Math.hypot(ant.x - (pts[i].x + vx * projT), ant.y - (pts[i].y + vy * projT));
-        if (d < bestSegDist) {
-          bestSegDist = d;
-          const distNode = Math.hypot(ant.x - pts[i + 1].x, ant.y - pts[i + 1].y);
-          const nextPt = i + 2 < pts.length ? pts[i + 2] : blocks[t.toId];
-          bestTarget = distNode < 9 && nextPt ? { x: nextPt.x, y: nextPt.y } : { x: pts[i + 1].x, y: pts[i + 1].y };
-        }
+    for (const [dx, dy] of dirs) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) continue;
+      const nIdx = ny * cols + nx;
+      if (dug[nIdx] === 1 && nextDist < distField[nIdx]) {
+        distField[nIdx] = nextDist;
+        queue[tail++] = nIdx;
       }
     }
   }
 
-  for (const b of blocks) {
-    if (!b.carved) continue;
-    const rPx = Math.max(2, b.carvedRadius) * CONFIG.CELL;
-    if (Math.hypot(ant.x - b.x, ant.y - b.y) <= rPx) {
-      const parentId = parentMap.get(b.id);
-      if (parentId !== undefined && parentId !== null) {
-        const linkTunnel = tunnels.find(
-          (t) => t.carved && ((t.fromId === b.id && t.toId === parentId) || (t.toId === b.id && t.fromId === parentId))
-        );
-        if (linkTunnel) {
-          const pts = linkTunnel.pathData.points;
-          return linkTunnel.fromId === b.id ? pts[1] : pts[pts.length - 2];
-        }
-        if (blocks[parentId]) return { x: blocks[parentId].x, y: blocks[parentId].y };
+  state._flowDirty = false;
+  return distField;
+}
+
+export function getUndergroundExitTarget(state, ant) {
+  const { cols, rows, nest } = state;
+  if (ant.y <= CONFIG.SURFACE_Y + 8) {
+    return { x: nest.x, y: CONFIG.SURFACE_Y - 12 };
+  }
+
+  const distField = ensureExitFlowField(state);
+  const gx = Math.max(0, Math.min(cols - 1, Math.floor(ant.x / CONFIG.CELL)));
+  const gy = Math.max(0, Math.min(rows - 1, Math.floor(ant.y / CONFIG.CELL)));
+
+  // 搜尋周圍 5x5 格內距離出口最近（distField 最小）的連通格，提供平滑且遠離凸角的前進向量
+  let bestDist = Infinity;
+  let sumX = 0;
+  let sumY = 0;
+  let count = 0;
+
+  for (let dy = -2; dy <= 2; dy++) {
+    for (let dx = -2; dx <= 2; dx++) {
+      const nx = gx + dx;
+      const ny = gy + dy;
+      if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) continue;
+      const d = distField[ny * cols + nx];
+      if (d < bestDist) {
+        bestDist = d;
+        sumX = (nx + 0.5) * CONFIG.CELL;
+        sumY = (ny + 0.5) * CONFIG.CELL;
+        count = 1;
+      } else if (d === bestDist && d < 999999) {
+        sumX += (nx + 0.5) * CONFIG.CELL;
+        sumY += (ny + 0.5) * CONFIG.CELL;
+        count += 1;
       }
-      return { x: entryBlock.x, y: entryBlock.y };
     }
   }
 
-  return bestTarget || { x: state.nest.x, y: CONFIG.SURFACE_Y - 10 };
+  if (count > 0 && bestDist < 999999) {
+    if (bestDist === 0) {
+      return { x: nest.x, y: CONFIG.SURFACE_Y - 12 };
+    }
+    return { x: sumX / count, y: sumY / count };
+  }
+
+  return { x: nest.x, y: CONFIG.SURFACE_Y - 12 };
 }
 
 // 通用地底尋路：引導工蟻或蟻后沿著已挖通的蜿蜒通道前往目標巢室（destBlockId）

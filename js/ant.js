@@ -96,9 +96,10 @@ export function updateAnts(state) {
           ant.trailEndY = null;
           ant.stuckFrames = 0;
           ant.stallChecks = 0;
-          ant.x = state.nest.x;
-          ant.y = state.nest.y;
-          ant.angle = Math.random() * Math.PI * 2;
+          ant.x = state.nest.x + (Math.random() - 0.5) * 10;
+          ant.y = CONFIG.SURFACE_Y - 8;
+          // 強制朝向地表上方扇形區域出發，避免傳送回入口後立刻又掉頭鑽進地底
+          ant.angle = -Math.PI * (0.2 + Math.random() * 0.6);
           state.drops.push({ x: ant.x, y: ant.y, radius: 3, alpha: 0.75, color: "#38bdf8" });
         }
       } else {
@@ -256,14 +257,26 @@ function updateWorker(ant, state, idx) {
 
     if (ant.digTraveling) {
       ant.digTravelFrames += 1;
-      // 放寬通勤上限至 1800 幀（30 秒），避免全螢幕深處巢室路程較長時還沒開挖就超時變回一般工蟻
       if (ant.digTravelFrames > 1800) {
         finishWorkerDigShift(ant);
         return;
       }
 
+      // 只要抵達目標巢室範圍內或施工起點附近，立刻切入正式開挖，避免被外緣土壁卡在門外
+      const plan = getBlockNestPlan(state);
+      const targetBlk = plan.blocks[task.targetBlockId];
+      const inTargetChamber =
+        targetBlk &&
+        targetBlk.carved &&
+        Math.hypot(targetBlk.x - ant.x, targetBlk.y - ant.y) <=
+          Math.max(4, targetBlk.carvedRadius) * CONFIG.CELL + 4;
+
       const distToSite = Math.hypot(task.startX - ant.x, task.startY - ant.y);
-      if (distToSite <= 18) {
+      if (distToSite <= 20 || (inTargetChamber && distToSite <= 36)) {
+        if (task.kind === "tunnel") {
+          // 預先打通起點接合處，消除通道入口瓶頸
+          carveCircle(state, task.startX, task.startY, 2.3);
+        }
         ant.x = task.startX;
         ant.y = task.startY;
         ant.digTraveling = false;
@@ -281,15 +294,19 @@ function updateWorker(ant, state, idx) {
         ant.x += Math.cos(ant.angle) * travelSpeed;
         ant.y += Math.sin(ant.angle) * travelSpeed;
         ant.stuckFrames = 0;
-      } else if (distToSite <= 28) {
+      } else if (distToSite <= 32) {
+        if (task.kind === "tunnel") {
+          carveCircle(state, task.startX, task.startY, 2.3);
+        }
         ant.x = task.startX;
         ant.y = task.startY;
         ant.digTraveling = false;
         ant.stuckFrames = 0;
       } else {
         ant.stuckFrames += 1;
-        // 遇到窄彎角卡住時，平滑朝航點推進一步，不輕易放棄施工任務變回一般工蟻
-        if (ant.stuckFrames > 25) {
+        if (ant.stuckFrames > 22) {
+          // 若在通道轉折瓶頸微卡，順便修整通道並推進一步
+          carveCircle(state, ant.x, ant.y, 2.1);
           ant.x += Math.cos(desiredAngle) * travelSpeed;
           ant.y += Math.sin(desiredAngle) * travelSpeed;
           ant.stuckFrames = 0;
@@ -359,10 +376,10 @@ function updateWorker(ant, state, idx) {
       }
 
       blk.digProgress += 1;
-      const stepsPerRadiusCell = CONFIG.WORKER.digStepsPerTrip * 2.2;
+      const stepsPerRadiusCell = CONFIG.WORKER.digStepsPerTrip * 1.15;
       const targetRadius = Math.min(
         blk.radiusCells,
-        2.2 + Math.floor(blk.digProgress / stepsPerRadiusCell)
+        2.4 + Math.floor(blk.digProgress / stepsPerRadiusCell)
       );
       if (targetRadius > blk.carvedRadius) {
         blk.carvedRadius = targetRadius;
@@ -615,8 +632,10 @@ function updateSoldier(ant, state) {
       ant.stuckFrames = 0;
     } else {
       ant.stuckFrames += 1;
-      ant.angle = toExit + (Math.random() - 0.5) * 0.9;
-      if (ant.stuckFrames > 35) {
+      ant.angle = toExit;
+      if (ant.stuckFrames > 16) {
+        // 若被窄凸角擦邊擋住，直接沿出口流場推進一格並修整該處邊角
+        carveCircle(state, exitTarget.x, exitTarget.y, 1.9);
         ant.x = exitTarget.x;
         ant.y = exitTarget.y;
         ant.stuckFrames = 0;
