@@ -35,6 +35,10 @@ export function createAnt(x, y, role = "worker") {
     trailEndY: null,
     randomWalkTimer: 0,
     deliveringToQueen: false,
+    anchorX: x,
+    anchorY: y,
+    anchorTimer: 0,
+    stallChecks: 0,
   };
 }
 
@@ -77,6 +81,33 @@ export function updateAnts(state) {
     if (ant.digCooldown > 0) ant.digCooldown -= 1;
     if (ant.randomWalkTimer > 0) ant.randomWalkTimer -= 1;
     ant.wobblePhase += 0.14;
+
+    // 偵測原地打轉或小範圍重複震盪：每 2 秒檢查一次淨位移，連續未脫離則傳送回巢穴
+    ant.anchorTimer += 1;
+    if (ant.anchorTimer >= CONFIG.FPS * 2) {
+      const movedDist = Math.hypot(ant.x - ant.anchorX, ant.y - ant.anchorY);
+      const isActivelyOrbitDigging = ant.digging && !ant.digTraveling && ant.digTask?.kind === "expand_block";
+      if (!isActivelyOrbitDigging && movedDist < 14) {
+        ant.stallChecks += 1;
+        if (ant.stallChecks >= 2) {
+          finishWorkerDigShift(ant);
+          ant.deliveringToQueen = false;
+          ant.trailEndX = null;
+          ant.trailEndY = null;
+          ant.stuckFrames = 0;
+          ant.stallChecks = 0;
+          ant.x = state.nest.x;
+          ant.y = state.nest.y;
+          ant.angle = Math.random() * Math.PI * 2;
+          state.drops.push({ x: ant.x, y: ant.y, radius: 3, alpha: 0.75, color: "#38bdf8" });
+        }
+      } else {
+        ant.stallChecks = 0;
+      }
+      ant.anchorX = ant.x;
+      ant.anchorY = ant.y;
+      ant.anchorTimer = 0;
+    }
 
     if (ant.role === "soldier") {
       updateSoldier(ant, state);
