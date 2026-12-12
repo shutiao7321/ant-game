@@ -1,14 +1,16 @@
-import { CONFIG } from "./config.js";
-import { createAnt, spawnEgg, updateAnts, updateEggs, carveSegment, carveCircle } from "./ant.js";
+import { CONFIG, syncConfigViewport } from "./config.js";
+import { createAnt, spawnEgg, updateAnts, updateEggs } from "./ant.js";
 import { spawnEnemy, updateEnemies } from "./enemy.js";
 
 const canvas = document.getElementById("sim");
-canvas.width = CONFIG.WIDTH;
-canvas.height = CONFIG.HEIGHT;
 const ctx = canvas.getContext("2d");
 
-const COLS = Math.floor(CONFIG.WIDTH / CONFIG.CELL);
-const ROWS = Math.floor(CONFIG.HEIGHT / CONFIG.CELL);
+syncConfigViewport(window.innerWidth, window.innerHeight);
+canvas.width = CONFIG.WIDTH;
+canvas.height = CONFIG.HEIGHT;
+
+let COLS = Math.floor(CONFIG.WIDTH / CONFIG.CELL);
+let ROWS = Math.floor(CONFIG.HEIGHT / CONFIG.CELL);
 
 const state = {
   paused: false,
@@ -57,9 +59,9 @@ function dropRandomFood() {
 function initSim() {
   state.nest = { x: CONFIG.NEST.x, y: CONFIG.NEST.y, radius: CONFIG.NEST.radius, food: 0 };
   state.foods = [
-    { x: 740, y: 130, amount: 80, isMeat: false },
-    { x: 800, y: 255, amount: 80, isMeat: false },
-    { x: 580, y: 195, amount: 60, isMeat: false },
+    { x: CONFIG.WIDTH * 0.78, y: CONFIG.SURFACE_Y * 0.38, amount: 85, isMeat: false },
+    { x: CONFIG.WIDTH * 0.22, y: CONFIG.SURFACE_Y * 0.52, amount: 85, isMeat: false },
+    { x: CONFIG.WIDTH * 0.64, y: CONFIG.SURFACE_Y * 0.72, amount: 70, isMeat: false },
   ];
   state.drops = [];
   state.enemies = [];
@@ -82,6 +84,122 @@ function initSim() {
   }
   spawnEnemy(state.enemies);
 }
+
+// 視窗大小動態縮放時，等比例平移並保留現有地底洞穴、巢室藍圖與場上實體，不打斷遊玩進度
+function handleResize() {
+  const oldW = CONFIG.WIDTH;
+  const oldH = CONFIG.HEIGHT;
+  const oldSurfaceY = CONFIG.SURFACE_Y;
+  const oldNestX = CONFIG.NEST.x;
+  const oldCols = COLS;
+  const oldRows = ROWS;
+  const oldDug = state.dug;
+  const oldPheromone = state.pheromone;
+
+  syncConfigViewport(window.innerWidth, window.innerHeight);
+  canvas.width = CONFIG.WIDTH;
+  canvas.height = CONFIG.HEIGHT;
+  COLS = Math.floor(CONFIG.WIDTH / CONFIG.CELL);
+  ROWS = Math.floor(CONFIG.HEIGHT / CONFIG.CELL);
+  state.cols = COLS;
+  state.rows = ROWS;
+
+  const dx = CONFIG.NEST.x - oldNestX;
+  const dySurface = CONFIG.SURFACE_Y - oldSurfaceY;
+  const scaleX = CONFIG.WIDTH / oldW;
+  const scaleSurfaceY = CONFIG.SURFACE_Y / oldSurfaceY;
+
+  if (state.nest) {
+    state.nest.x = CONFIG.NEST.x;
+    state.nest.y = CONFIG.NEST.y;
+  }
+
+  for (const f of state.foods) {
+    f.x = Math.max(20, Math.min(CONFIG.WIDTH - 20, f.x * scaleX));
+    f.y = Math.max(20, Math.min(CONFIG.SURFACE_Y - 18, f.y * scaleSurfaceY));
+  }
+
+  for (const e of state.enemies) {
+    e.x = Math.max(12, Math.min(CONFIG.WIDTH - 12, e.x * scaleX));
+    e.y = Math.max(12, Math.min(CONFIG.SURFACE_Y - 8, e.y * scaleSurfaceY));
+  }
+
+  for (const ant of state.ants) {
+    if (ant.y >= oldSurfaceY) {
+      ant.x = Math.max(8, Math.min(CONFIG.WIDTH - 8, ant.x + dx));
+      ant.y = Math.max(CONFIG.SURFACE_Y, Math.min(CONFIG.HEIGHT - 8, ant.y + dySurface));
+    } else {
+      ant.x = Math.max(8, Math.min(CONFIG.WIDTH - 8, ant.x * scaleX));
+      ant.y = Math.max(8, Math.min(CONFIG.SURFACE_Y - 4, ant.y * scaleSurfaceY));
+    }
+  }
+
+  for (const egg of state.eggs) {
+    egg.x = Math.max(8, Math.min(CONFIG.WIDTH - 8, egg.x + dx));
+    egg.y = Math.max(CONFIG.SURFACE_Y + 4, Math.min(CONFIG.HEIGHT - 8, egg.y + dySurface));
+  }
+
+  if (state._blockPlan) {
+    state._blockPlan.undergroundFull = false;
+    for (const b of state._blockPlan.blocks) {
+      b.x += dx;
+      b.y += dySurface;
+    }
+    for (const t of state._blockPlan.tunnels) {
+      t.fromX += dx;
+      t.fromY += dySurface;
+      t.toX += dx;
+      t.toY += dySurface;
+      if (t.pathData && t.pathData.points) {
+        for (const pt of t.pathData.points) {
+          pt.x += dx;
+          pt.y += dySurface;
+        }
+      }
+    }
+  }
+
+  const newDug = new Uint8Array(COLS * ROWS);
+  const newPheromone = new Float32Array(COLS * ROWS);
+  const shiftGx = Math.round(dx / CONFIG.CELL);
+  const shiftGy = Math.round(dySurface / CONFIG.CELL);
+
+  if (oldDug) {
+    for (let gy = 0; gy < oldRows; gy++) {
+      const py = gy * CONFIG.CELL;
+      if (py < oldSurfaceY) continue;
+      const ngy = gy + shiftGy;
+      if (ngy < 0 || ngy >= ROWS) continue;
+      for (let gx = 0; gx < oldCols; gx++) {
+        if (oldDug[gy * oldCols + gx] === 1) {
+          const ngx = gx + shiftGx;
+          if (ngx >= 0 && ngx < COLS) {
+            newDug[ngy * COLS + ngx] = 1;
+          }
+        }
+      }
+    }
+  }
+
+  if (oldPheromone) {
+    for (let gy = 0; gy < oldRows; gy++) {
+      if (gy * CONFIG.CELL >= oldSurfaceY) continue;
+      const ngy = Math.min(ROWS - 1, Math.round(gy * scaleSurfaceY));
+      for (let gx = 0; gx < oldCols; gx++) {
+        const val = oldPheromone[gy * oldCols + gx];
+        if (val > 0.005) {
+          const ngx = Math.min(COLS - 1, Math.round(gx * scaleX));
+          newPheromone[ngy * COLS + ngx] = val;
+        }
+      }
+    }
+  }
+
+  state.dug = newDug;
+  state.pheromone = newPheromone;
+}
+
+window.addEventListener("resize", handleResize);
 
 function update() {
   if (state.autoDropEnabled) {
@@ -243,6 +361,10 @@ function draw() {
   document.getElementById("soldierCount").textContent = soldiers;
   document.getElementById("eggCount").textContent = state.eggs.length;
   document.getElementById("enemyCount").textContent = state.enemies.length;
+  const chamberEl = document.getElementById("chamberCount");
+  if (chamberEl && state._blockPlan) {
+    chamberEl.textContent = state._blockPlan.blocks.filter((b) => b.carved && !b.isEntranceVestibule).length;
+  }
   document.getElementById("foodStored").textContent = state.nest.food;
   document.getElementById("foodRemain").textContent = totalFood;
   document.getElementById("nextDrop").textContent = state.autoDropEnabled
@@ -297,6 +419,17 @@ document.getElementById("btnRecruitSoldier").addEventListener("click", () => {
     spawnEgg(state, "soldier");
   }
 });
+
+const btnFullscreen = document.getElementById("btnFullscreen");
+if (btnFullscreen) {
+  btnFullscreen.addEventListener("click", () => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen().catch(() => {});
+    } else {
+      document.exitFullscreen().catch(() => {});
+    }
+  });
+}
 
 document.getElementById("btnReset").addEventListener("click", initSim);
 

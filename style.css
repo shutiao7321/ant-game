@@ -1,4 +1,4 @@
-*{
+html, body, div, canvas, button, label, input {
 box-sizing: border-box;
 }
 
@@ -109,4 +109,6 @@ background: rgba(15, 20, 29, 0.72);
 padding: 4px 12px;
 border-radius: 6px;
 pointer-events: none;
+text-align: center;
+max-width: 94vw;
 }

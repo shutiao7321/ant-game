@@ -1,46 +1,55 @@
 export const CONFIG = {
-  WIDTH: 960,
-  HEIGHT: 620,
-  SURFACE_Y: 340,
+  WIDTH: window.innerWidth || 1440,
+  HEIGHT: window.innerHeight || 860,
+  SURFACE_Y: Math.round((window.innerHeight || 860) * 0.56),
   CELL: 4,
   FPS: 60,
 
   NEST: {
-    x: 480, // 移至畫布水平正中央 (WIDTH / 2)
-    y: 336,
+    x: Math.round((window.innerWidth || 1440) / 2),
+    y: Math.round((window.innerHeight || 860) * 0.56) - 4,
     radius: 18,
     spawnCost: 10,
-    maxAnts: 280,
+    maxAnts: 360,
     eggHatchSec: 3.5,
   },
 
   WORKER: {
     hp: 35,
-    speedEmpty: 2.1,
-    speedCarry: 1.8,
-    digChance: 0.45,        // 卸糧後接下挖洞任務的機率
-    digStepsPerTrip: 24,    // 單隻工蟻每次接單最多能施工的步數（約 10+ 隻才能挖完一巢）
-    digCooldownFrames: 120, // 完工後的休息冷卻幀數，避免同一隻連續包辦
+    speedEmpty: 2.2,
+    speedCarry: 1.9,
+    digChance: 0.55,        // 卸糧後接下挖洞任務的機率
+    digStepsPerTrip: 24,    // 單隻工蟻每次接單最多能施工的步數
+    digCooldownFrames: 100, // 完工後的休息冷卻幀數
   },
 
   SOLDIER: {
     hp: 130,
     atk: 1.15,
-    speed: 2.35,
-    aggroRange: 175,
+    speed: 2.45,
+    aggroRange: 190,
     attackRange: 14,
     patrolMinDist: 45,
-    patrolMaxDist: 460,
+    patrolMaxDist: 680,
   },
 
   ENEMY: {
     hp: 115,
     atk: 0.42,
-    speed: 1.0,
-    aggroRange: 130,
+    speed: 1.05,
+    aggroRange: 140,
     attackRange: 13,
     foodDrop: 45,
-    spawnIntervalSec: 18,
-    maxEnemies: 4,
+    spawnIntervalSec: 16,
+    maxEnemies: 5,
   },
 };
+
+export function syncConfigViewport(width, height) {
+  CONFIG.WIDTH = Math.max(480, Math.floor(width));
+  CONFIG.HEIGHT = Math.max(420, Math.floor(height));
+  CONFIG.SURFACE_Y = Math.round(CONFIG.HEIGHT * 0.56);
+  CONFIG.NEST.x = Math.round(CONFIG.WIDTH / 2);
+  CONFIG.NEST.y = CONFIG.SURFACE_Y - 4;
+  CONFIG.SOLDIER.patrolMaxDist = Math.max(220, Math.round(CONFIG.WIDTH * 0.47));
+}
