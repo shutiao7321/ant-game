@@ -11,7 +11,6 @@ export function isDugAt(state, x, y) {
     if (state.dug[gy * state.cols + gx] === 1) return true;
   }
 
-  // 檢查 1.5px 身體半徑內的四向採樣點，避免斜向通道交界處出現單像素隱形牆
   const pad = 1.5;
   const offsets = [
     [pad, 0],
@@ -62,7 +61,7 @@ export function carveSegment(state, x1, y1, x2, y2, radiusCells = 1) {
   }
 }
 
-// 挖掘有機不規則形狀的巢室（由多個微幅偏移、不同比例的圓團疊合而成，避免標準幾何正圓）
+// 挖掘有機不規則形狀的巢室（由多個微幅偏移、不同比例的圓團疊合而成）
 export function carveOrganicChamber(state, blk, scaleRatio = 1) {
   const maxR = Math.max(2, blk.carvedRadius * scaleRatio);
   for (const lobe of blk.lobes) {
@@ -127,7 +126,7 @@ export function getPointAlongTunnel(tunnel, distAlong) {
   return { x: points[points.length - 1].x, y: points[points.length - 1].y };
 }
 
-// 為單一巢室生成自然不規則的團塊結構（扁平育幼室、多葉片不對稱洞穴）
+// 為單一巢室生成自然不規則的團塊結構
 function createOrganicBlock(id, bx, by, baseRadiusCells) {
   const lobes = [];
   const lobeCount = 4 + Math.floor(Math.random() * 4);
@@ -167,13 +166,11 @@ export function getBlockNestPlan(state) {
   const initialBlockCount = 7;
   const wallGapPx = 22;
 
-  // 嚴格預留上下左右邊距（含底部 hint 提示列高度），確保任何巢室都不會超出螢幕邊界
   const minX = 68;
   const maxX = Math.max(minX + 80, CONFIG.WIDTH - 68);
   const minY = CONFIG.SURFACE_Y + 62;
   const maxY = Math.max(minY + 60, CONFIG.HEIGHT - 64);
 
-  // 0 號區塊為地表出口正下方的「入口玄關」，開局僅挖出極小落腳點（半徑 2 格），主通道由在地表的蟻后親自往下挖
   const vestibule = createOrganicBlock(0, CONFIG.NEST.x, CONFIG.SURFACE_Y + 14, 3.5);
   vestibule.isEntranceVestibule = true;
   vestibule.carved = true;
@@ -207,7 +204,6 @@ export function getBlockNestPlan(state) {
   const tunnels = [];
   const usedPairs = new Set();
 
-  // 1. Prim 連通所有區塊（確保玄關 0 號僅連出 1 條主通道）
   while (connected.size < blocks.length) {
     let bestA = -1;
     let bestB = -1;
@@ -256,7 +252,6 @@ export function getBlockNestPlan(state) {
     });
   }
 
-  // 2. 隨機加一些額外蜿蜒通道（排除入口玄關 0 號）
   const extraCandidates = [];
   for (let i = 1; i < blocks.length; i++) {
     for (let j = i + 1; j < blocks.length; j++) {
@@ -321,7 +316,7 @@ export function getBlockNestPlan(state) {
   return state._blockPlan;
 }
 
-// 當既有巢室與通道皆已完工時，自動在地底剩餘空曠土層動態規劃下一批新巢室與連通蟻道，直到填滿整個地底
+// 當既有巢室與通道皆已完工時，自動在地底剩餘空曠土層動態規劃下一批新巢室與連通蟻道
 export function expandNestFrontier(state) {
   const plan = getBlockNestPlan(state);
   if (plan.undergroundFull) return false;
@@ -412,14 +407,34 @@ export function expandNestFrontier(state) {
   return true;
 }
 
-// 挑選下一個分批挖洞任務：優先集中擴滿已打通的巢室，再往前推進蜿蜒通道
+// 挑選下一個分批挖洞任務
 export function pickNextDigTask(state) {
   const plan = getBlockNestPlan(state);
 
-  const growingBlock = plan.blocks.find((b) => !b.isEntranceVestibule && b.carved && b.carvedRadius < b.radiusCells);
+  const activeBlockWorkers = new Map();
+  const activeTunnelWorkers = new Map();
+  for (const ant of state.ants) {
+    if (ant.digging && ant.digTask) {
+      if (ant.digTask.kind === "expand_block") {
+        const id = ant.digTask.ref.id;
+        activeBlockWorkers.set(id, (activeBlockWorkers.get(id) || 0) + 1);
+      } else if (ant.digTask.kind === "tunnel") {
+        const ref = ant.digTask.ref;
+        activeTunnelWorkers.set(ref, (activeTunnelWorkers.get(ref) || 0) + 1);
+      }
+    }
+  }
+
+  const growingBlock = plan.blocks.find(
+    (b) =>
+      !b.isEntranceVestibule &&
+      b.carved &&
+      b.carvedRadius < b.radiusCells &&
+      (activeBlockWorkers.get(b.id) || 0) < 3
+  );
   if (growingBlock) {
     const startAngle = Math.random() * Math.PI * 2;
-    const edgeDist = Math.max(4, growingBlock.carvedRadius * CONFIG.CELL * 0.72);
+    const edgeDist = Math.max(4, growingBlock.carvedRadius * CONFIG.CELL * 0.65);
     return {
       kind: "expand_block",
       targetBlockId: growingBlock.id,
@@ -433,12 +448,15 @@ export function pickNextDigTask(state) {
 
   const connectedUnfinishedTunnel = plan.tunnels.find((t) => {
     if (t.carved) return false;
+    if ((activeTunnelWorkers.get(t) || 0) >= 3) return false;
     const fromBlk = plan.blocks[t.fromId];
     const toBlk = plan.blocks[t.toId];
     return (fromBlk && fromBlk.carved) || (toBlk && toBlk.carved);
   });
 
-  const nextTunnel = connectedUnfinishedTunnel || plan.tunnels.find((t) => !t.carved);
+  const nextTunnel =
+    connectedUnfinishedTunnel ||
+    plan.tunnels.find((t) => !t.carved && (activeTunnelWorkers.get(t) || 0) < 3);
   if (nextTunnel) {
     if (nextTunnel.direction === 0) {
       const fromBlk = plan.blocks[nextTunnel.fromId];
@@ -618,6 +636,7 @@ export function getUndergroundTravelWaypoint(state, ant, task) {
       return { x: task.startX, y: task.startY };
     }
   }
+
   if (task.kind === "tunnel" && task.ref && task.ref.progress > 0) {
     const pts = task.ref.pathData.points;
     for (let i = 0; i < pts.length - 1; i++) {
