@@ -54,6 +54,7 @@ export function carveCircle(state, x, y, radiusCells = 2) {
   }
   if (changed) {
     state._flowDirty = true;
+    state._targetFieldCache = null;
   }
 }
 
@@ -497,7 +498,7 @@ export function pickNextDigTask(state) {
   return null;
 }
 
-// 計算地底螞蟻返回地表出口的下一個導航目標點（改用基於真實 dug 網格的 BFS 距離流場，100% 零死角）
+// 計算地底螞蟻返回地表出口的下一個導航目標點（基於真實 dug 網格的 BFS 距離流場，100% 零死角）
 function ensureExitFlowField(state) {
   const { cols, rows, dug, nest } = state;
   const total = cols * rows;
@@ -514,7 +515,6 @@ function ensureExitFlowField(state) {
   let head = 0;
   let tail = 0;
 
-  // 將地表交界處所有已挖開的入口格子設為起點（距離 = 0）
   const surfaceGy = Math.max(0, Math.floor(CONFIG.SURFACE_Y / CONFIG.CELL));
   for (let gy = surfaceGy; gy <= Math.min(rows - 1, surfaceGy + 3); gy++) {
     for (let gx = 0; gx < cols; gx++) {
@@ -526,7 +526,6 @@ function ensureExitFlowField(state) {
     }
   }
 
-  // 若入口尚未接通，將正中央入口附近設為種子
   if (tail === 0) {
     const cx = Math.max(0, Math.min(cols - 1, Math.floor(nest.x / CONFIG.CELL)));
     const idx = surfaceGy * cols + cx;
@@ -571,7 +570,6 @@ export function getUndergroundExitTarget(state, ant) {
   const gx = Math.max(0, Math.min(cols - 1, Math.floor(ant.x / CONFIG.CELL)));
   const gy = Math.max(0, Math.min(rows - 1, Math.floor(ant.y / CONFIG.CELL)));
 
-  // 搜尋周圍 5x5 格內距離出口最近（distField 最小）的連通格，提供平滑且遠離凸角的前進向量
   let bestDist = Infinity;
   let sumX = 0;
   let sumY = 0;
@@ -606,7 +604,107 @@ export function getUndergroundExitTarget(state, ant) {
   return { x: nest.x, y: CONFIG.SURFACE_Y - 12 };
 }
 
-// 通用地底尋路：引導工蟻或蟻后沿著已挖通的蜿蜒通道前往目標巢室（destBlockId）
+// 通用真實網格 BFS 流場導航：引導工蟻或蟻后沿著真實挖開的 dug 網格走向任意地底目標點 (targetX, targetY)
+export function getFlowFieldTargetTo(state, ant, targetX, targetY) {
+  const { cols, rows, dug } = state;
+  const total = cols * rows;
+  const tgx = Math.max(0, Math.min(cols - 1, Math.floor(targetX / CONFIG.CELL)));
+  const tgy = Math.max(0, Math.min(rows - 1, Math.floor(targetY / CONFIG.CELL)));
+  const cacheKey = `${tgx},${tgy}`;
+
+  if (!state._targetFieldCache) {
+    state._targetFieldCache = new Map();
+  }
+
+  let distField = state._targetFieldCache.get(cacheKey);
+  if (!distField || distField.length !== total) {
+    distField = new Int32Array(total);
+    distField.fill(999999);
+
+    const queue = new Int32Array(total);
+    let head = 0;
+    let tail = 0;
+
+    for (let dy = -3; dy <= 3; dy++) {
+      for (let dx = -3; dx <= 3; dx++) {
+        const sx = tgx + dx;
+        const sy = tgy + dy;
+        if (sx < 0 || sx >= cols || sy < 0 || sy >= rows) continue;
+        const sIdx = sy * cols + sx;
+        if (dug[sIdx] === 1) {
+          distField[sIdx] = 0;
+          queue[tail++] = sIdx;
+        }
+      }
+    }
+
+    const dirs = [
+      [1, 0], [-1, 0], [0, 1], [0, -1],
+      [1, 1], [1, -1], [-1, 1], [-1, -1],
+    ];
+
+    while (head < tail) {
+      const curIdx = queue[head++];
+      const cx = curIdx % cols;
+      const cy = (curIdx - cx) / cols;
+      const nextDist = distField[curIdx] + 1;
+
+      for (const [dx, dy] of dirs) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) continue;
+        const nIdx = ny * cols + nx;
+        if (dug[nIdx] === 1 && nextDist < distField[nIdx]) {
+          distField[nIdx] = nextDist;
+          queue[tail++] = nIdx;
+        }
+      }
+    }
+
+    if (state._targetFieldCache.size > 24) {
+      state._targetFieldCache.clear();
+    }
+    state._targetFieldCache.set(cacheKey, distField);
+  }
+
+  const gx = Math.max(0, Math.min(cols - 1, Math.floor(ant.x / CONFIG.CELL)));
+  const gy = Math.max(0, Math.min(rows - 1, Math.floor(ant.y / CONFIG.CELL)));
+
+  let bestDist = Infinity;
+  let sumX = 0;
+  let sumY = 0;
+  let count = 0;
+
+  for (let dy = -2; dy <= 2; dy++) {
+    for (let dx = -2; dx <= 2; dx++) {
+      const nx = gx + dx;
+      const ny = gy + dy;
+      if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) continue;
+      const d = distField[ny * cols + nx];
+      if (d < bestDist) {
+        bestDist = d;
+        sumX = (nx + 0.5) * CONFIG.CELL;
+        sumY = (ny + 0.5) * CONFIG.CELL;
+        count = 1;
+      } else if (d === bestDist && d < 999999) {
+        sumX += (nx + 0.5) * CONFIG.CELL;
+        sumY += (ny + 0.5) * CONFIG.CELL;
+        count += 1;
+      }
+    }
+  }
+
+  if (count > 0 && bestDist < 999999) {
+    if (bestDist === 0) {
+      return { x: targetX, y: targetY };
+    }
+    return { x: sumX / count, y: sumY / count };
+  }
+
+  return null;
+}
+
+// 備援地底折線尋路
 export function getUndergroundTravelWaypoint(state, ant, task) {
   const plan = getBlockNestPlan(state);
   const { blocks, tunnels, entryBlockId } = plan;
