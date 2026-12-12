@@ -8,6 +8,7 @@ import {
   pickNextDigTask,
   getUndergroundExitTarget,
   getUndergroundTravelWaypoint,
+  getFlowFieldTargetTo,
 } from "./nest.js";
 import { getQueenCurrentChamber } from "./queen.js";
 
@@ -284,7 +285,9 @@ function updateWorker(ant, state, idx) {
         return;
       }
 
-      const wp = getUndergroundTravelWaypoint(state, ant, task);
+      const wp =
+        getFlowFieldTargetTo(state, ant, task.startX, task.startY) ||
+        getUndergroundTravelWaypoint(state, ant, task);
       const desiredAngle = Math.atan2(wp.y - ant.y, wp.x - ant.x);
       const travelSpeed = CONFIG.WORKER.speedEmpty * 0.95;
       const walkable = findWalkableAngle(state, ant, desiredAngle, travelSpeed);
@@ -304,11 +307,11 @@ function updateWorker(ant, state, idx) {
         ant.stuckFrames = 0;
       } else {
         ant.stuckFrames += 1;
-        if (ant.stuckFrames > 22) {
-          // 若在通道轉折瓶頸微卡，順便修整通道並推進一步
-          carveCircle(state, ant.x, ant.y, 2.1);
-          ant.x += Math.cos(desiredAngle) * travelSpeed;
-          ant.y += Math.sin(desiredAngle) * travelSpeed;
+        if (ant.stuckFrames > 14) {
+          // 若在通道轉折瓶頸微卡，直接沿流場方向推進一格並修整通道
+          carveCircle(state, wp.x, wp.y, 2.2);
+          ant.x = wp.x;
+          ant.y = wp.y;
           ant.stuckFrames = 0;
         }
       }
@@ -474,7 +477,7 @@ function updateWorker(ant, state, idx) {
       }
     }
   } else if (ant.deliveringToQueen && queen && queen.y >= CONFIG.SURFACE_Y) {
-    // 帶著食物進入地底，沿著已挖通通道走去親手交給蟻后
+    // 帶著食物進入地底，沿著真實網格流場走去親手交給蟻后
     const queenChamber = getQueenCurrentChamber(state, queen);
     const navTask = {
       kind: "expand_block",
@@ -482,7 +485,9 @@ function updateWorker(ant, state, idx) {
       startX: queen.x,
       startY: queen.y,
     };
-    const wp = getUndergroundTravelWaypoint(state, ant, navTask);
+    const wp =
+      getFlowFieldTargetTo(state, ant, queen.x, queen.y) ||
+      getUndergroundTravelWaypoint(state, ant, navTask);
     const toQueen = Math.atan2(wp.y - ant.y, wp.x - ant.x);
     ant.angle += normalizeAngleDiff(toQueen, ant.angle) * 0.65;
   } else {
