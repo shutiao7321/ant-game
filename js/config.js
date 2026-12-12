@@ -11,7 +11,13 @@ export const CONFIG = {
     radius: 18,
     spawnCost: 10,
     maxAnts: 360,
-    eggHatchSec: 3.5,
+    eggHatchSec: 1.8, // 加快卵的孵化速度
+  },
+
+  QUEEN: {
+    hp: 400,
+    speed: 1.25,
+    layCooldownFrames: 18, // 蟻后每次產卵間隔（約 0.3 秒）
   },
 
   WORKER: {

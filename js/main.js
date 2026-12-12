@@ -1,6 +1,7 @@
 import { CONFIG, syncConfigViewport } from "./config.js";
-import { createAnt, spawnEgg, updateAnts, updateEggs } from "./ant.js";
+import { createAnt, updateAnts, updateEggs } from "./ant.js";
 import { spawnEnemy, updateEnemies } from "./enemy.js";
+import { createQueen, updateQueen, requestQueenEgg } from "./queen.js";
 
 const canvas = document.getElementById("sim");
 const ctx = canvas.getContext("2d");
@@ -24,6 +25,7 @@ const state = {
   cols: COLS,
   rows: ROWS,
   nest: null,
+  queen: null,
   foods: [],
   drops: [],
   enemies: [],
@@ -58,6 +60,8 @@ function dropRandomFood() {
 
 function initSim() {
   state.nest = { x: CONFIG.NEST.x, y: CONFIG.NEST.y, radius: CONFIG.NEST.radius, food: 0 };
+  // 蟻后開局位於地表入口，親自往下開挖第一個巢室
+  state.queen = createQueen(CONFIG.NEST.x, CONFIG.NEST.y + 4);
   state.foods = [
     { x: CONFIG.WIDTH * 0.78, y: CONFIG.SURFACE_Y * 0.38, amount: 85, isMeat: false },
     { x: CONFIG.WIDTH * 0.22, y: CONFIG.SURFACE_Y * 0.52, amount: 85, isMeat: false },
@@ -137,6 +141,16 @@ function handleResize() {
   for (const egg of state.eggs) {
     egg.x = Math.max(8, Math.min(CONFIG.WIDTH - 8, egg.x + dx));
     egg.y = Math.max(CONFIG.SURFACE_Y + 4, Math.min(CONFIG.HEIGHT - 8, egg.y + dySurface));
+  }
+
+  if (state.queen) {
+    if (state.queen.y >= oldSurfaceY) {
+      state.queen.x = Math.max(12, Math.min(CONFIG.WIDTH - 12, state.queen.x + dx));
+      state.queen.y = Math.max(CONFIG.SURFACE_Y, Math.min(CONFIG.HEIGHT - 12, state.queen.y + dySurface));
+    } else {
+      state.queen.x = CONFIG.NEST.x;
+      state.queen.y = CONFIG.NEST.y + 4;
+    }
   }
 
   if (state._blockPlan) {
@@ -230,6 +244,7 @@ function update() {
   }
 
   updateEggs(state);
+  updateQueen(state);
   updateAnts(state);
   updateEnemies(state);
 }
@@ -241,10 +256,10 @@ function draw() {
   ctx.fillStyle = "#0e131b";
   ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.SURFACE_Y);
 
-  // 地底岩土層漸層背景
+  // 地底岩土層漸層背景（略微提升明度對比，讓地下巢室與蟻后更清晰）
   const soilGrad = ctx.createLinearGradient(0, CONFIG.SURFACE_Y, 0, CONFIG.HEIGHT);
-  soilGrad.addColorStop(0, "#2b1e14");
-  soilGrad.addColorStop(1, "#1b120c");
+  soilGrad.addColorStop(0, "#3b291b");
+  soilGrad.addColorStop(1, "#261a11");
   ctx.fillStyle = soilGrad;
   ctx.fillRect(0, CONFIG.SURFACE_Y, CONFIG.WIDTH, CONFIG.HEIGHT - CONFIG.SURFACE_Y);
 
@@ -323,6 +338,23 @@ function draw() {
     ctx.fill();
   }
 
+  // 畫蟻后（金琥珀色大體型 + 腹節光暈）
+  if (state.queen) {
+    const q = state.queen;
+    ctx.save();
+    ctx.translate(q.x, q.y);
+    ctx.rotate(q.angle);
+    ctx.fillStyle = "#f59e0b";
+    ctx.beginPath();
+    ctx.ellipse(-3.5, 0, 6.2, 4.4, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#fde047";
+    ctx.beginPath();
+    ctx.arc(3.5, 0, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
   // 畫螞蟻
   let workers = 0;
   let soldiers = 0;
@@ -365,7 +397,8 @@ function draw() {
   if (chamberEl && state._blockPlan) {
     chamberEl.textContent = state._blockPlan.blocks.filter((b) => b.carved && !b.isEntranceVestibule).length;
   }
-  document.getElementById("foodStored").textContent = state.nest.food;
+  const totalStored = state.nest.food + (state.queen ? state.queen.foodBuffer : 0);
+  document.getElementById("foodStored").textContent = totalStored;
   document.getElementById("foodRemain").textContent = totalFood;
   document.getElementById("nextDrop").textContent = state.autoDropEnabled
     ? `${Math.max(0, state.dropTimerFrames / CONFIG.FPS).toFixed(1)}s`
@@ -414,10 +447,7 @@ document.getElementById("btnSpawnEnemy").addEventListener("click", () => {
 });
 
 document.getElementById("btnRecruitSoldier").addEventListener("click", () => {
-  if (state.nest.food >= CONFIG.NEST.spawnCost && (state.ants.length + state.eggs.length) < CONFIG.NEST.maxAnts) {
-    state.nest.food -= CONFIG.NEST.spawnCost;
-    spawnEgg(state, "soldier");
-  }
+  requestQueenEgg(state, "soldier");
 });
 
 const btnFullscreen = document.getElementById("btnFullscreen");

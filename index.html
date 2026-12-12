@@ -7,44 +7,48 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <div class="hud">
-    <span>工蟻：<strong id="workerCount">0</strong></span>
-    <span>兵蟻：<strong id="soldierCount" class="danger-text">0</strong></span>
-    <span>卵：<strong id="eggCount" class="egg-text">0</strong></span>
-    <span>敵蟲：<strong id="enemyCount" class="purple-text">0</strong></span>
-    <span>巢穴存糧：<strong id="foodStored">0</strong></span>
-    <span>場上食物：<strong id="foodRemain">0</strong></span>
-    <span>下次空投：<strong id="nextDrop">5.0s</strong></span>
+  <div class="overlay-top">
+    <div class="hud">
+      <span>工蟻：<strong id="workerCount">0</strong></span>
+      <span>兵蟻：<strong id="soldierCount" class="danger-text">0</strong></span>
+      <span>卵：<strong id="eggCount" class="egg-text">0</strong></span>
+      <span>敵蟲：<strong id="enemyCount" class="purple-text">0</strong></span>
+      <span>已築巢室：<strong id="chamberCount" class="chamber-text">0</strong></span>
+      <span>巢穴存糧：<strong id="foodStored">0</strong></span>
+      <span>場上食物：<strong id="foodRemain">0</strong></span>
+      <span>下次空投：<strong id="nextDrop">5.0s</strong></span>
+    </div>
+
+    <div class="controls">
+      <button id="btnPause">⏸ 暫停</button>
+      <button id="btnSpeed1" class="active">1x</button>
+      <button id="btnSpeed2">2x</button>
+      <button id="btnSpeed5">5x</button>
+      <button id="btnAutoDrop" class="active">🌧 自動降食：開</button>
+      <button id="btnSpawnEnemy">👾 放一隻敵蟲</button>
+      <button id="btnRecruitSoldier">⚔️ 徵召兵蟻 (-10糧)</button>
+      <button id="btnFullscreen">⛶ 全螢幕</button>
+      <button id="btnReset">🔄 重置</button>
+    </div>
+
+    <div class="sliders">
+      <label>
+        費洛蒙殘留：<span id="valEvap">0.992</span>
+        <input id="sliderEvap" type="range" min="0.960" max="0.999" step="0.001" value="0.992" />
+      </label>
+      <label>
+        空投間隔：<span id="valDrop">5.0</span>s
+        <input id="sliderDrop" type="range" min="1.5" max="15.0" step="0.5" value="5.0" />
+      </label>
+      <label>
+        兵蟻孵化率：<span id="valSoldierRatio">30</span>%
+        <input id="sliderSoldierRatio" type="range" min="0" max="100" step="5" value="30" />
+      </label>
+    </div>
   </div>
 
-  <div class="controls">
-    <button id="btnPause">⏸ 暫停</button>
-    <button id="btnSpeed1" class="active">1x</button>
-    <button id="btnSpeed2">2x</button>
-    <button id="btnSpeed5">5x</button>
-    <button id="btnAutoDrop" class="active">🌧 自動降食：開</button>
-    <button id="btnSpawnEnemy">👾 放一隻敵蟲</button>
-    <button id="btnRecruitSoldier">⚔️ 徵召兵蟻 (-10糧)</button>
-    <button id="btnReset">🔄 重置</button>
-  </div>
-
-  <div class="sliders">
-    <label>
-      費洛蒙殘留：<span id="valEvap">0.992</span>
-      <input id="sliderEvap" type="range" min="0.960" max="0.999" step="0.001" value="0.992" />
-    </label>
-    <label>
-      空投間隔：<span id="valDrop">5.0</span>s
-      <input id="sliderDrop" type="range" min="1.5" max="15.0" step="0.5" value="5.0" />
-    </label>
-    <label>
-      兵蟻孵化率：<span id="valSoldierRatio">30</span>%
-      <input id="sliderSoldierRatio" type="range" min="0" max="100" step="5" value="30" />
-    </label>
-  </div>
-
-  <canvas id="sim" width="800" height="500"></canvas>
-  <div class="hint">💡 上半部地表覓食作戰、下半部地底挖洞築巢與產卵孵化｜左鍵點擊畫布空投食物（+60）</div>
+  <canvas id="sim"></canvas>
+  <div class="hint">💡 上半部地表覓食作戰、下半部地底無上限擴建蟻巢｜左鍵點擊畫面空投食物（+60）</div>
 
   <script type="module" src="./js/main.js"></script>
 </body>
