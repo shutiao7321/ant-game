@@ -164,7 +164,7 @@ function getBlockNestPlan(state) {
       length: bestDist,
       progress: 0, // 通道已開鑿的累積長度（px）
       direction: 0, // 0: 未定, 1: from->to, -1: to->from
-      radiusCells: 1,
+      radiusCells: 1.4,
       carved: false,
     });
   }
@@ -198,7 +198,7 @@ function getBlockNestPlan(state) {
         length: cand.dist,
         progress: 0,
         direction: 0,
-        radiusCells: 1,
+        radiusCells: 1.4,
         carved: false,
       });
     }
@@ -221,20 +221,106 @@ function getBlockNestPlan(state) {
     toX: entryBlock.x,
     toY: entryBlock.y,
     toId: entryBlock.id,
-    radiusCells: 1,
+    radiusCells: 1.4,
     carved: true,
   };
 
   // 開局僅打通主入口通道與首個入口巢穴的核心落腳點（半徑 2 格），其餘空間留待工蟻分批擴張
-  carveSegment(state, entranceTunnel.fromX, entranceTunnel.fromY, entranceTunnel.toX, entranceTunnel.toY, 1);
+  carveSegment(state, entranceTunnel.fromX, entranceTunnel.fromY, entranceTunnel.toX, entranceTunnel.toY, 1.4);
   carveCircle(state, entryBlock.x, entryBlock.y, 2);
   entryBlock.carvedRadius = 2;
   entryBlock.digProgress = 0;
   entryBlock.carved = true;
   state.chambers.push({ x: entryBlock.x, y: entryBlock.y });
 
-  state._blockPlan = { blocks, tunnels, entranceTunnel };
+  state._blockPlan = { blocks, tunnels, entranceTunnel, entryBlockId: entryBlock.id };
   return state._blockPlan;
+}
+
+// 計算地底螞蟻（閒置工蟻／兵蟻）沿著已挖通巢室與通道返回地表出口的下一個導航目標點
+function getUndergroundExitTarget(state, ant) {
+  const plan = getBlockNestPlan(state);
+  const { blocks, tunnels, entryBlockId } = plan;
+  const entryBlock = blocks[entryBlockId];
+  if (!entryBlock) {
+    return { x: state.nest.x, y: CONFIG.SURFACE_Y - 10 };
+  }
+
+  // BFS 建立各已挖通巢室回到 entryBlock 的最短路徑父節點
+  const parentMap = new Map();
+  parentMap.set(entryBlockId, null);
+  const queue = [entryBlockId];
+  let head = 0;
+
+  while (head < queue.length) {
+    const curId = queue[head++];
+    for (const t of tunnels) {
+      if (!t.carved) continue;
+      let neighborId = -1;
+      if (t.fromId === curId) neighborId = t.toId;
+      else if (t.toId === curId) neighborId = t.fromId;
+
+      if (neighborId !== -1 && !parentMap.has(neighborId) && blocks[neighborId]?.carved) {
+        parentMap.set(neighborId, curId);
+        queue.push(neighborId);
+      }
+    }
+  }
+
+  // 1. 檢查螞蟻是否正處於某個已挖通的巢室範圍內
+  for (const b of blocks) {
+    if (!b.carved) continue;
+    const chamberRadiusPx = Math.max(2, b.carvedRadius) * CONFIG.CELL;
+    if (Math.hypot(ant.x - b.x, ant.y - b.y) <= chamberRadiusPx) {
+      if (b.id === entryBlockId) {
+        return { x: state.nest.x, y: CONFIG.SURFACE_Y - 10 };
+      }
+      const nextId = parentMap.get(b.id);
+      if (nextId !== undefined && nextId !== null && blocks[nextId]) {
+        return { x: blocks[nextId].x, y: blocks[nextId].y };
+      }
+    }
+  }
+
+  // 2. 若在通道中，找出距離最近的已挖通通道（含主入口通道），朝較靠近出口的一端前進
+  let bestTarget = null;
+  let bestSegDist = Infinity;
+
+  const checkSegment = (ax, ay, bx, by, targetX, targetY) => {
+    const vx = bx - ax;
+    const vy = by - ay;
+    const lenSq = vx * vx + vy * vy || 1;
+    const t = Math.max(0, Math.min(1, ((ant.x - ax) * vx + (ant.y - ay) * vy) / lenSq));
+    const projX = ax + vx * t;
+    const projY = ay + vy * t;
+    const d = Math.hypot(ant.x - projX, ant.y - projY);
+    if (d < bestSegDist) {
+      bestSegDist = d;
+      bestTarget = { x: targetX, y: targetY };
+    }
+  };
+
+  // 主入口通道：往地表出口前進
+  checkSegment(
+    plan.entranceTunnel.fromX,
+    plan.entranceTunnel.fromY,
+    plan.entranceTunnel.toX,
+    plan.entranceTunnel.toY,
+    state.nest.x,
+    CONFIG.SURFACE_Y - 10
+  );
+
+  // 各已挖通巢室間通道：往父節點（較靠近 entryBlock）那一端前進
+  for (const t of tunnels) {
+    if (!t.carved) continue;
+    const fromIsParent = parentMap.get(t.toId) === t.fromId;
+    const targetBlk = fromIsParent ? blocks[t.fromId] : blocks[t.toId];
+    if (targetBlk) {
+      checkSegment(t.fromX, t.fromY, t.toX, t.toY, targetBlk.x, targetBlk.y);
+    }
+  }
+
+  return bestTarget || { x: state.nest.x, y: CONFIG.SURFACE_Y - 10 };
 }
 
 // 挑選下一個分批施工任務：
@@ -510,7 +596,7 @@ function updateWorker(ant, state, idx) {
       const stepY = ant.y + Math.sin(ant.angle) * digSpeed;
 
       if (stepY >= CONFIG.SURFACE_Y) {
-        carveCircle(state, stepX, stepY, 1);
+        carveCircle(state, stepX, stepY, 1.4);
       }
       ant.x = stepX;
       ant.y = stepY;
@@ -522,7 +608,7 @@ function updateWorker(ant, state, idx) {
       // 打通終點巢室：僅先挖出半徑 2 格的核心落腳點，後續擴張交給多批工蟻慢慢挖
       if (dist <= 6 || task.ref.progress >= task.totalLen) {
         if (ant.y >= CONFIG.SURFACE_Y) {
-          carveCircle(state, task.toX, task.toY, 1);
+          carveCircle(state, task.toX, task.toY, 1.4);
           task.ref.carved = true;
           task.ref.progress = task.totalLen;
 
@@ -586,8 +672,9 @@ function updateWorker(ant, state, idx) {
 
   if (!ant.hasFood) {
     if (ant.y >= CONFIG.SURFACE_Y) {
-      const toExitAngle = Math.atan2(CONFIG.SURFACE_Y - 8 - ant.y, nest.x - ant.x);
-      ant.angle += normalizeAngleDiff(toExitAngle, ant.angle) * 0.55;
+      const exitTarget = getUndergroundExitTarget(state, ant);
+      const toExitAngle = Math.atan2(exitTarget.y - ant.y, exitTarget.x - ant.x);
+      ant.angle += normalizeAngleDiff(toExitAngle, ant.angle) * 0.65;
     } else {
       let nearFood = null;
       let bestNearDist = Infinity;
@@ -769,9 +856,8 @@ function updateSoldier(ant, state) {
   }
 
   if (ant.y >= CONFIG.SURFACE_Y) {
-    const exitX = nest.x;
-    const exitY = CONFIG.SURFACE_Y - 10;
-    const toExit = Math.atan2(exitY - ant.y, exitX - ant.x);
+    const exitTarget = getUndergroundExitTarget(state, ant);
+    const toExit = Math.atan2(exitTarget.y - ant.y, exitTarget.x - ant.x);
     const upSpeed = CONFIG.SOLDIER.speed * 0.85;
     const walkable = findWalkableAngle(state, ant, toExit, upSpeed);
     if (walkable !== null) {
@@ -779,7 +865,8 @@ function updateSoldier(ant, state) {
       ant.x += Math.cos(ant.angle) * upSpeed;
       ant.y += Math.sin(ant.angle) * upSpeed;
     } else {
-      ant.y = Math.max(CONFIG.SURFACE_Y - 6, ant.y - upSpeed);
+      // 若暫時被牆壁擋住，先朝出口目標微調移動而非垂直穿牆
+      ant.angle = toExit + (Math.random() - 0.5) * 0.8;
     }
     return;
   }
