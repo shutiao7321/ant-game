@@ -36,6 +36,9 @@ export function createAnt(x, y, role = "worker") {
     trailEndY: null,
     randomWalkTimer: 0,
     deliveringToQueen: false,
+    storingChamberId: null,
+    nursePatrolTimer: 0,
+    nurseTargetBlockId: null,
     anchorX: x,
     anchorY: y,
     anchorTimer: 0,
@@ -93,13 +96,15 @@ export function updateAnts(state) {
         if (ant.stallChecks >= 2) {
           finishWorkerDigShift(ant);
           ant.deliveringToQueen = false;
+          ant.storingChamberId = null;
+          ant.nursePatrolTimer = 0;
+          ant.nurseTargetBlockId = null;
           ant.trailEndX = null;
           ant.trailEndY = null;
           ant.stuckFrames = 0;
           ant.stallChecks = 0;
           ant.x = state.nest.x + (Math.random() - 0.5) * 10;
           ant.y = CONFIG.SURFACE_Y - 8;
-          // 強制朝向地表上方扇形區域出發，避免傳送回入口後立刻又掉頭鑽進地底
           ant.angle = -Math.PI * (0.2 + Math.random() * 0.6);
           state.drops.push({ x: ant.x, y: ant.y, radius: 3, alpha: 0.75, color: "#38bdf8" });
         }
@@ -263,7 +268,6 @@ function updateWorker(ant, state, idx) {
         return;
       }
 
-      // 只要抵達目標巢室範圍內或施工起點附近，立刻切入正式開挖，避免被外緣土壁卡在門外
       const plan = getBlockNestPlan(state);
       const targetBlk = plan.blocks[task.targetBlockId];
       const inTargetChamber =
@@ -275,7 +279,6 @@ function updateWorker(ant, state, idx) {
       const distToSite = Math.hypot(task.startX - ant.x, task.startY - ant.y);
       if (distToSite <= 20 || (inTargetChamber && distToSite <= 36)) {
         if (task.kind === "tunnel") {
-          // 預先打通起點接合處，消除通道入口瓶頸
           carveCircle(state, task.startX, task.startY, 2.3);
         }
         ant.x = task.startX;
@@ -308,7 +311,6 @@ function updateWorker(ant, state, idx) {
       } else {
         ant.stuckFrames += 1;
         if (ant.stuckFrames > 14) {
-          // 若在通道轉折瓶頸微卡，直接沿流場方向推進一格並修整通道
           carveCircle(state, wp.x, wp.y, 2.2);
           ant.x = wp.x;
           ant.y = wp.y;
@@ -401,7 +403,32 @@ function updateWorker(ant, state, idx) {
 
   if (!ant.hasFood) {
     ant.deliveringToQueen = false;
-    if (ant.y >= CONFIG.SURFACE_Y) {
+    ant.storingChamberId = null;
+
+    // 內勤育幼／巡檢工蟻：在地底各個巢室之間巡視照料卵堆，讓地下王國充滿生機
+    if (ant.nursePatrolTimer > 0 && ant.y >= CONFIG.SURFACE_Y) {
+      ant.nursePatrolTimer -= 1;
+      const plan = getBlockNestPlan(state);
+      let targetBlk = ant.nurseTargetBlockId !== null ? plan.blocks[ant.nurseTargetBlockId] : null;
+      if (!targetBlk || !targetBlk.carved || Math.hypot(targetBlk.x - ant.x, targetBlk.y - ant.y) <= 14) {
+        const carvedChambers = plan.blocks.filter((b) => b.carved && !b.isEntranceVestibule);
+        if (carvedChambers.length > 0) {
+          targetBlk = carvedChambers[Math.floor(Math.random() * carvedChambers.length)];
+          ant.nurseTargetBlockId = targetBlk.id;
+        }
+      }
+
+      if (targetBlk) {
+        const wp = getFlowFieldTargetTo(state, ant, targetBlk.x, targetBlk.y) || {
+          x: targetBlk.x,
+          y: targetBlk.y,
+        };
+        const toChamber = Math.atan2(wp.y - ant.y, wp.x - ant.x);
+        ant.angle += normalizeAngleDiff(toChamber, ant.angle) * 0.55;
+      }
+    } else if (ant.y >= CONFIG.SURFACE_Y) {
+      ant.nursePatrolTimer = 0;
+      ant.nurseTargetBlockId = null;
       const exitTarget = getUndergroundExitTarget(state, ant);
       const toExitAngle = Math.atan2(exitTarget.y - ant.y, exitTarget.x - ant.x);
       ant.angle += normalizeAngleDiff(toExitAngle, ant.angle) * 0.65;
@@ -437,7 +464,6 @@ function updateWorker(ant, state, idx) {
           ant.angle += normalizeAngleDiff(toEnd, ant.angle) * 0.52;
         }
       } else if (ant.randomWalkTimer > 0) {
-        // 平滑曲線探索，不再高頻亂抖畫小圈
         ant.wanderBias = Math.max(-0.12, Math.min(0.12, ant.wanderBias + (Math.random() - 0.5) * 0.02));
         ant.angle += ant.wanderBias + Math.sin(ant.wobblePhase * 0.5) * 0.04;
       } else {
@@ -466,15 +492,29 @@ function updateWorker(ant, state, idx) {
               nearCount += 1;
             }
           }
-          // 低頻平滑慣性探索，軌跡自然舒展
-          ant.wanderBias = Math.max(-0.1, Math.min(0.1, ant.wanderBias + (Math.random() - 0.5) * 0.018));
-          ant.angle += ant.wanderBias + Math.sin(ant.wobblePhase * 0.45) * 0.05;
-          if (nearCount > 2) {
+          if (nearCount > 0) {
             const awayAngle = Math.atan2(sepY, sepX);
-            ant.angle += normalizeAngleDiff(awayAngle, ant.angle) * 0.16;
+            ant.angle += normalizeAngleDiff(awayAngle, ant.angle) * 0.14;
           }
+          ant.wanderBias = Math.max(-0.1, Math.min(0.1, ant.wanderBias + (Math.random() - 0.5) * 0.015));
+          ant.angle += ant.wanderBias + Math.sin(ant.wobblePhase * 0.5) * 0.035;
         }
       }
+    }
+  } else if (ant.storingChamberId !== null) {
+    // 帶著多餘食物前往地底儲糧巢室存放
+    const plan = getBlockNestPlan(state);
+    const storeBlk = plan.blocks[ant.storingChamberId];
+    if (!storeBlk || !storeBlk.carved) {
+      ant.storingChamberId = null;
+      ant.deliveringToQueen = true;
+    } else {
+      const wp = getFlowFieldTargetTo(state, ant, storeBlk.x, storeBlk.y) || {
+        x: storeBlk.x,
+        y: storeBlk.y,
+      };
+      const toStore = Math.atan2(wp.y - ant.y, wp.x - ant.x);
+      ant.angle += normalizeAngleDiff(toStore, ant.angle) * 0.65;
     }
   } else if (ant.deliveringToQueen && queen && queen.y >= CONFIG.SURFACE_Y) {
     // 帶著食物進入地底，沿著真實網格流場走去親手交給蟻后
@@ -522,51 +562,55 @@ function updateWorker(ant, state, idx) {
       ant.y += Math.sin(ant.angle) * speed;
       ant.stuckFrames = 0;
     } else {
+      ant.angle += Math.PI + (Math.random() - 0.5) * 0.6;
       ant.stuckFrames += 1;
-      if (ant.stuckFrames > 40) {
-        const plan = getBlockNestPlan(state);
-        const carved = plan.blocks.filter((b) => b.carved);
-        if (carved.length > 0) {
-          const nearest = carved.reduce((best, b) =>
-            Math.hypot(b.x - ant.x, b.y - ant.y) < Math.hypot(best.x - ant.x, best.y - ant.y) ? b : best
-          );
-          ant.x = nearest.x;
-          ant.y = nearest.y;
-        } else {
-          ant.x = nest.x;
-          ant.y = CONFIG.SURFACE_Y - 6;
-        }
+      if (ant.stuckFrames > 16) {
+        const escapeTarget =
+          ant.storingChamberId !== null
+            ? getBlockNestPlan(state).blocks[ant.storingChamberId] || getUndergroundExitTarget(state, ant)
+            : ant.deliveringToQueen && queen
+              ? getFlowFieldTargetTo(state, ant, queen.x, queen.y) || getUndergroundExitTarget(state, ant)
+              : getUndergroundExitTarget(state, ant);
+        carveCircle(state, escapeTarget.x, escapeTarget.y, 1.9);
+        ant.x = escapeTarget.x;
+        ant.y = escapeTarget.y;
         ant.stuckFrames = 0;
       }
     }
-    return;
+  } else {
+    ant.x = nextX;
+    ant.y = nextY;
+    ant.stuckFrames = 0;
   }
-
-  ant.stuckFrames = 0;
-  ant.x = nextX;
-  ant.y = nextY;
 
   if (!ant.hasFood) {
     for (const f of foods) {
-      if (f.amount > 0) {
-        const d = Math.hypot(ant.x - f.x, ant.y - f.y);
-        const r = getFoodRadius(f);
-        if (d <= Math.max(14, r * 0.85)) {
-          ant.hasFood = true;
-          ant.trailEndX = null;
-          ant.trailEndY = null;
-          ant.randomWalkTimer = 0;
-          ant.lastNestDist = Math.hypot(ant.x - nest.x, ant.y - nest.y);
-          f.amount -= 1;
-          ant.angle += Math.PI + (Math.random() - 0.5) * 0.4;
-          break;
-        }
+      if (f.amount <= 0) continue;
+      const r = getFoodRadius(f);
+      if (Math.hypot(ant.x - f.x, ant.y - f.y) < r + 2) {
+        f.amount -= 1;
+        ant.hasFood = true;
+        ant.trailEndX = null;
+        ant.trailEndY = null;
+        ant.randomWalkTimer = 0;
+        ant.lastNestDist = Math.hypot(ant.x - nest.x, ant.y - nest.y);
+        ant.angle = Math.atan2(nest.y - ant.y, nest.x - ant.x) + (Math.random() - 0.5) * 0.25;
+        break;
       }
     }
-  } else if (!ant.deliveringToQueen && Math.hypot(ant.x - nest.x, ant.y - nest.y) < nest.radius + 5) {
-    // 抵達地表入口：若蟻后已在地底巢室，進入地底親手把食物交給蟻后；若蟻后仍在開挖首通道，則先暫存
+  } else if (!ant.deliveringToQueen && ant.storingChamberId === null && Math.hypot(ant.x - nest.x, ant.y - nest.y) < nest.radius + 5) {
+    // 抵達地表入口：若蟻后身上糧食充足，部分工蟻會將食物搬進地底儲糧室儲存；否則直接交給蟻后產卵
     if (queen && queen.y >= CONFIG.SURFACE_Y && queen.state !== "dig_first") {
-      ant.deliveringToQueen = true;
+      const plan = getBlockNestPlan(state);
+      const storageChambers = plan.blocks.filter(
+        (b) => b.carved && !b.isEntranceVestibule && b.storedFood < b.maxFood
+      );
+      if (queen.foodBuffer >= CONFIG.NEST.spawnCost * 2 && storageChambers.length > 0 && Math.random() < 0.6) {
+        const chosen = storageChambers[Math.floor(Math.random() * storageChambers.length)];
+        ant.storingChamberId = chosen.id;
+      } else {
+        ant.deliveringToQueen = true;
+      }
       ant.x = nest.x;
       ant.y = CONFIG.SURFACE_Y + 2;
     } else {
@@ -575,6 +619,17 @@ function updateWorker(ant, state, idx) {
       nest.food += 1;
       ant.angle = Math.random() * Math.PI * 2;
       tryAssignWorkerDigTask(ant, state);
+    }
+  } else if (ant.storingChamberId !== null) {
+    const plan = getBlockNestPlan(state);
+    const storeBlk = plan.blocks[ant.storingChamberId];
+    if (storeBlk && Math.hypot(ant.x - storeBlk.x, ant.y - storeBlk.y) <= Math.max(14, storeBlk.carvedRadius * CONFIG.CELL * 0.7)) {
+      storeBlk.storedFood = Math.min(storeBlk.maxFood, storeBlk.storedFood + 1);
+      ant.hasFood = false;
+      ant.storingChamberId = null;
+      ant.lastNestDist = Infinity;
+      ant.angle += Math.PI;
+      assignUndergroundPostDeliveryRole(ant, state);
     }
   } else if (ant.deliveringToQueen) {
     // 已進入地底交糧：走到蟻后身邊即完成交付
@@ -588,14 +643,34 @@ function updateWorker(ant, state, idx) {
       ant.lastNestDist = Infinity;
       queen.foodBuffer += 1;
       ant.angle += Math.PI;
-      tryAssignWorkerDigTask(ant, state);
+      assignUndergroundPostDeliveryRole(ant, state);
     }
+  }
+}
+
+function assignUndergroundPostDeliveryRole(ant, state) {
+  if (state.queen && state.queen.state === "dig_first") return;
+  const roll = Math.random();
+  if (ant.digCooldown === 0 && roll < CONFIG.WORKER.digChance) {
+    const task = pickNextDigTask(state);
+    if (task) {
+      ant.digging = true;
+      ant.digTraveling = true;
+      ant.digTravelFrames = 0;
+      ant.digTask = task;
+      ant.digStepsLeft = CONFIG.WORKER.digStepsPerTrip;
+      return;
+    }
+  }
+  // 留在地底擔任內勤育幼／巡檢工蟻一段時間，讓地下巢室與通道充滿活動的螞蟻
+  if (roll < CONFIG.WORKER.digChance + CONFIG.WORKER.nurseChance) {
+    ant.nursePatrolTimer = Math.round((8 + Math.random() * 10) * CONFIG.FPS);
+    ant.nurseTargetBlockId = null;
   }
 }
 
 function tryAssignWorkerDigTask(ant, state) {
   const { nest } = state;
-  // 等蟻后挖完第一個巢室後，工蟻才接手後續擴建任務
   if (state.queen && state.queen.state === "dig_first") return;
   if (ant.digCooldown === 0 && Math.random() < CONFIG.WORKER.digChance) {
     const task = pickNextDigTask(state);
@@ -639,7 +714,6 @@ function updateSoldier(ant, state) {
       ant.stuckFrames += 1;
       ant.angle = toExit;
       if (ant.stuckFrames > 16) {
-        // 若被窄凸角擦邊擋住，直接沿出口流場推進一格並修整該處邊角
         carveCircle(state, exitTarget.x, exitTarget.y, 1.9);
         ant.x = exitTarget.x;
         ant.y = exitTarget.y;

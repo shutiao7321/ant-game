@@ -379,6 +379,26 @@ export function renderSimulation(ctx, state) {
   ctx.ellipse(state.nest.x, state.nest.y + 3, 7, 4.5, 0, 0, Math.PI * 2);
   ctx.fill();
 
+  // 繪製地底各巢室儲存的糧食堆（金黃／翠綠穀粒堆）
+  let chamberStoredFood = 0;
+  if (state._blockPlan) {
+    for (const blk of state._blockPlan.blocks) {
+      if (!blk.carved || blk.isEntranceVestibule || !blk.storedFood) continue;
+      chamberStoredFood += blk.storedFood;
+      const pileCount = Math.min(28, blk.storedFood);
+      for (let p = 0; p < pileCount; p++) {
+        const ang = p * 2.39996; // 黃金角螺旋排列成自然糧堆
+        const dist = Math.sqrt(p / pileCount) * Math.max(6, blk.carvedRadius * CONFIG.CELL * 0.52);
+        const fx = blk.x + Math.cos(ang) * dist;
+        const fy = blk.y + Math.sin(ang) * dist * 0.78;
+        ctx.fillStyle = p % 3 === 0 ? "#86efac" : "#facc15";
+        ctx.beginPath();
+        ctx.arc(fx, fy, 1.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
   // 畫地底的「卵」
   for (const egg of state.eggs) {
     const progress = 1 - egg.timerFrames / egg.maxFrames;
@@ -409,7 +429,7 @@ export function renderSimulation(ctx, state) {
   if (chamberEl && state._blockPlan) {
     chamberEl.textContent = state._blockPlan.blocks.filter((b) => b.carved && !b.isEntranceVestibule).length;
   }
-  const totalStored = state.nest.food + (state.queen ? state.queen.foodBuffer : 0);
+  const totalStored = state.nest.food + (state.queen ? state.queen.foodBuffer : 0) + chamberStoredFood;
   document.getElementById("foodStored").textContent = totalStored;
   document.getElementById("foodRemain").textContent = totalFood;
   document.getElementById("nextDrop").textContent = state.autoDropEnabled

@@ -6,6 +6,7 @@ import {
   carveOrganicChamber,
   pickNextDigTask,
   getUndergroundTravelWaypoint,
+  getFlowFieldTargetTo,
   isDugAt,
 } from "./nest.js";
 
@@ -19,6 +20,8 @@ export function createQueen(x, y) {
     maxHp: CONFIG.QUEEN.hp,
     foodBuffer: 0,
     layCooldown: 0,
+    eggsLaidInChamber: 0,
+    roamTimer: 0,
     state: "dig_first", // 'dig_first' | 'idle_lay' | 'moving_chamber' | 'digging'
     targetBlockId: null,
     digTask: null,
@@ -29,8 +32,7 @@ export function createQueen(x, y) {
 
 // 計算單一巢室可容納的卵數量上限
 export function getChamberEggCapacity(blk) {
-  if (!blk || blk.isEntranceVestibule) return 0;
-  return Math.max(5, Math.round(blk.carvedRadius * 1.4));
+  return Math.max(5, Math.round(blk.radiusCells * 1.4));
 }
 
 // 統計指定巢室目前擁有的卵數量
@@ -61,8 +63,8 @@ function layEggAtQueen(state, queen, role) {
   });
 }
 
-// 尋找還有卵空位的已開挖巢室（排除入口玄關）
-function findAvailableChamber(state, queen) {
+// 尋找還有卵空位的已開挖巢室（優先挑選與目前巢室不同的巢室，促使蟻后巡迴產卵）
+function findAvailableChamber(state, queen, excludeBlockId = -1) {
   const plan = getBlockNestPlan(state);
   const candidates = plan.blocks.filter((b) => {
     if (b.isEntranceVestibule || !b.carved) return false;
@@ -71,11 +73,14 @@ function findAvailableChamber(state, queen) {
 
   if (candidates.length === 0) return null;
 
-  // 優先選距離蟻后最近的可用巢室
-  candidates.sort(
+  const otherChambers = candidates.filter((b) => b.id !== excludeBlockId);
+  const pool = otherChambers.length > 0 ? otherChambers : candidates;
+
+  pool.sort(
     (a, b) => Math.hypot(a.x - queen.x, a.y - queen.y) - Math.hypot(b.x - queen.x, b.y - queen.y)
   );
-  return candidates[0];
+  const pickRange = Math.min(pool.length, 4);
+  return pool[Math.floor(Math.random() * pickRange)];
 }
 
 // 找出蟻后目前所在的巢室
@@ -91,7 +96,7 @@ export function getQueenCurrentChamber(state, queen) {
   return null;
 }
 
-// 更新蟻后行為：開局親挖首個巢穴 -> 接收工蟻糧食產卵 -> 滿巢換室 -> 無空間時加入挖洞
+// 更新蟻后行為：開局親挖首個巢穴 -> 接收糧食產卵 -> 巡迴各巢室產卵 -> 無空間時加入挖洞
 export function updateQueen(state) {
   const queen = state.queen;
   if (!queen) return;
@@ -161,7 +166,9 @@ export function updateQueen(state) {
 
     const distToSite = Math.hypot(task.startX - queen.x, task.startY - queen.y);
     if (distToSite > 14) {
-      const wp = getUndergroundTravelWaypoint(state, queen, task);
+      const wp =
+        getFlowFieldTargetTo(state, queen, task.startX, task.startY) ||
+        getUndergroundTravelWaypoint(state, queen, task);
       const ang = Math.atan2(wp.y - queen.y, wp.x - queen.x);
       queen.angle = ang;
       const nx = queen.x + Math.cos(ang) * CONFIG.QUEEN.speed;
@@ -233,7 +240,7 @@ export function updateQueen(state) {
     return;
   }
 
-  // 3. 移動前往有空位的其他巢室
+  // 3. 移動前往其他有空位的巢室
   if (queen.state === "moving_chamber") {
     const destBlk = plan.blocks[queen.targetBlockId];
     if (!destBlk || !destBlk.carved || countEggsInBlock(state, destBlk) >= getChamberEggCapacity(destBlk)) {
@@ -246,6 +253,8 @@ export function updateQueen(state) {
       queen.x = destBlk.x;
       queen.y = destBlk.y;
       queen.state = "idle_lay";
+      queen.eggsLaidInChamber = 0;
+      queen.roamTimer = 0;
       queen.stuckFrames = 0;
       return;
     }
@@ -256,7 +265,9 @@ export function updateQueen(state) {
       startX: destBlk.x,
       startY: destBlk.y,
     };
-    const wp = getUndergroundTravelWaypoint(state, queen, navTask);
+    const wp =
+      getFlowFieldTargetTo(state, queen, destBlk.x, destBlk.y) ||
+      getUndergroundTravelWaypoint(state, queen, navTask);
     const desiredAngle = Math.atan2(wp.y - queen.y, wp.x - queen.x);
     queen.angle = desiredAngle;
 
@@ -272,13 +283,15 @@ export function updateQueen(state) {
         queen.x = destBlk.x;
         queen.y = destBlk.y;
         queen.state = "idle_lay";
+        queen.eggsLaidInChamber = 0;
+        queen.roamTimer = 0;
         queen.stuckFrames = 0;
       }
     }
     return;
   }
 
-  // 4. 在巢室內接收糧食並產卵；若本巢已滿則換巢，若全巢皆滿則親自加入挖洞
+  // 4. 在巢室內接收糧食並產卵；產下數顆卵或滿巢後巡迴換室，全巢皆滿則親自加入挖洞
   const curChamber = getQueenCurrentChamber(state, queen);
   if (!curChamber) {
     const avail = findAvailableChamber(state, queen);
@@ -289,7 +302,6 @@ export function updateQueen(state) {
     return;
   }
 
-  // 在目前巢室中心附近微幅緩慢踱步
   queen.angle += 0.02;
   const idleX = curChamber.x + Math.cos(queen.angle) * 4;
   const idleY = curChamber.y + Math.sin(queen.angle) * 3;
@@ -300,27 +312,39 @@ export function updateQueen(state) {
 
   const curEggs = countEggsInBlock(state, curChamber);
   const curCap = getChamberEggCapacity(curChamber);
+  queen.roamTimer += 1;
 
-  if (curEggs >= curCap) {
-    // 目前巢室的卵已達上限 -> 尋找其他有空位的巢室
-    const nextChamber = findAvailableChamber(state, queen);
-    if (nextChamber) {
+  const shouldRoamToNext =
+    curEggs >= curCap ||
+    queen.eggsLaidInChamber >= CONFIG.QUEEN.eggsPerChamberRoam ||
+    queen.roamTimer >= CONFIG.FPS * 7;
+
+  if (shouldRoamToNext) {
+    const nextChamber = findAvailableChamber(state, queen, curChamber.id);
+    if (nextChamber && nextChamber.id !== curChamber.id) {
       queen.targetBlockId = nextChamber.id;
       queen.state = "moving_chamber";
       return;
     }
 
-    // 所有已開挖巢室都滿了 -> 蟻后親自加入挖洞行列開拓新空間
-    const digTask = pickNextDigTask(state);
-    if (digTask) {
-      queen.digTask = digTask;
-      queen.digStepsLeft = CONFIG.WORKER.digStepsPerTrip * 2;
-      queen.state = "digging";
-      return;
+    if (curEggs >= curCap) {
+      const digTask = pickNextDigTask(state);
+      if (digTask) {
+        queen.digTask = digTask;
+        queen.digStepsLeft = CONFIG.WORKER.digStepsPerTrip * 2;
+        queen.state = "digging";
+        return;
+      }
     }
   }
 
-  // 消耗累積的食物產卵（所有卵都必須由蟻后生出）
+  // 若蟻后身上糧食不足，自動從所在巢室的儲糧堆取用
+  if (queen.foodBuffer < CONFIG.NEST.spawnCost && curChamber.storedFood > 0) {
+    const take = Math.min(curChamber.storedFood, CONFIG.NEST.spawnCost - queen.foodBuffer);
+    curChamber.storedFood -= take;
+    queen.foodBuffer += take;
+  }
+
   const totalFoodAvailable = queen.foodBuffer + state.nest.food;
   if (
     totalFoodAvailable >= CONFIG.NEST.spawnCost &&
@@ -328,7 +352,6 @@ export function updateQueen(state) {
     curEggs < curCap &&
     state.ants.length + state.eggs.length < CONFIG.NEST.maxAnts
   ) {
-    // 優先消耗工蟻親手交給蟻后的食物，不足再從入口暫存糧補充
     let need = CONFIG.NEST.spawnCost;
     const fromQueen = Math.min(queen.foodBuffer, need);
     queen.foodBuffer -= fromQueen;
@@ -340,6 +363,7 @@ export function updateQueen(state) {
     const role = Math.random() < state.soldierRatio ? "soldier" : "worker";
     layEggAtQueen(state, queen, role);
     queen.layCooldown = CONFIG.QUEEN.layCooldownFrames;
+    queen.eggsLaidInChamber += 1;
   }
 }
 

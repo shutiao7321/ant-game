@@ -162,6 +162,8 @@ function createOrganicBlock(id, bx, by, baseRadiusCells) {
     digProgress: 0,
     carved: false,
     isEntranceVestibule: false,
+    storedFood: 0,
+    maxFood: Math.round(baseRadiusCells * 6),
     lobes,
   };
 }

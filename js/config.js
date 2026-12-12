@@ -11,22 +11,24 @@ export const CONFIG = {
     radius: 18,
     spawnCost: 10,
     maxAnts: 360,
-    eggHatchSec: 1.8, // 加快卵的孵化速度
+    eggHatchSec: 6.5, // 延長卵的孵化時間，讓育幼巢室可見豐富卵群
   },
 
   QUEEN: {
     hp: 400,
     speed: 1.25,
-    layCooldownFrames: 18, // 蟻后每次產卵間隔（約 0.3 秒）
+    layCooldownFrames: 24,
+    eggsPerChamberRoam: 3, // 蟻后在單一巢室每產下 3 顆卵後，主動巡迴遷徙到其他巢室
   },
 
   WORKER: {
     hp: 35,
     speedEmpty: 2.2,
     speedCarry: 1.9,
-    digChance: 0.55,        // 卸糧後接下挖洞任務的機率
-    digStepsPerTrip: 24,    // 單隻工蟻每次接單最多能施工的步數
-    digCooldownFrames: 100, // 完工後的休息冷卻幀數
+    digChance: 0.55,
+    nurseChance: 0.28,      // 卸糧後轉為地底內勤育幼與糧倉巡檢工蟻的機率
+    digStepsPerTrip: 24,
+    digCooldownFrames: 100,
   },
 
   SOLDIER: {
