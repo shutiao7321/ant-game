@@ -257,7 +257,7 @@ function getBlockNestPlan(state) {
       length: pathData.totalLen,
       progress: 0,
       direction: bestA === 0 ? 1 : 0, // 從入口玄關出發的通道固定由上往下挖
-      radiusCells: 1.35,
+      radiusCells: 1.5,
       carved: false,
     });
   }
@@ -298,7 +298,7 @@ function getBlockNestPlan(state) {
         length: pathData.totalLen,
         progress: 0,
         direction: 0,
-        radiusCells: 1.35,
+        radiusCells: 1.5,
         carved: false,
       });
     }
@@ -350,11 +350,11 @@ function getUndergroundExitTarget(state, ant) {
     }
   }
 
-  // 1. 若在已挖通通道折線的某個區段附近，沿折線節點往出口方向推進
+  // 1. 若在已挖通或施工中(progress > 0)通道折線的某個區段附近，沿折線節點往出口方向推進
   let bestTarget = null;
   let bestSegDist = Infinity;
 
-  const checkPolySegment = (ax, ay, bx, by, targetX, targetY) => {
+  const checkPolySegment = (ax, ay, bx, by, targetX, targetY, nextTargetX, nextTargetY) => {
     const vx = bx - ax;
     const vy = by - ay;
     const lenSq = vx * vx + vy * vy || 1;
@@ -364,7 +364,13 @@ function getUndergroundExitTarget(state, ant) {
     const d = Math.hypot(ant.x - projX, ant.y - projY);
     if (d < bestSegDist) {
       bestSegDist = d;
-      bestTarget = { x: targetX, y: targetY };
+      // 若已非常接近當前轉折點 (< 9px)，直接前瞻下一個目標點，徹底消除轉折處來回震盪
+      const distToTarget = Math.hypot(ant.x - targetX, ant.y - targetY);
+      if (distToTarget < 9 && nextTargetX !== undefined && nextTargetY !== undefined) {
+        bestTarget = { x: nextTargetX, y: nextTargetY };
+      } else {
+        bestTarget = { x: targetX, y: targetY };
+      }
     }
   };
 
@@ -375,23 +381,53 @@ function getUndergroundExitTarget(state, ant) {
     plan.entranceTunnel.toX,
     plan.entranceTunnel.toY,
     state.nest.x,
-    CONFIG.SURFACE_Y - 10
+    CONFIG.SURFACE_Y - 10,
+    state.nest.x,
+    CONFIG.SURFACE_Y - 12
   );
 
-  // 各已挖通蜿蜒通道的每一段折線
+  // 各已挖通或半成品蜿蜒通道的每一段折線
   for (const t of tunnels) {
-    if (!t.carved) continue;
-    const fromIsParent = parentMap.get(t.toId) === t.fromId;
+    if (!t.carved && t.progress <= 0) continue;
+
+    // 判斷回出口方向：若已挖通則看 BFS 父節點；若施工中則原路退回出發端
+    let fromIsParent = true;
+    if (t.carved) {
+      fromIsParent = parentMap.get(t.toId) === t.fromId;
+    } else {
+      fromIsParent = t.direction === 1;
+    }
+
     const pts = t.pathData.points;
     if (fromIsParent) {
       // 往 pts[0] (fromId) 方向回程
       for (let i = 1; i < pts.length; i++) {
-        checkPolySegment(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, pts[i - 1].x, pts[i - 1].y);
+        const nextPt = i >= 2 ? pts[i - 2] : blocks[t.fromId];
+        checkPolySegment(
+          pts[i - 1].x,
+          pts[i - 1].y,
+          pts[i].x,
+          pts[i].y,
+          pts[i - 1].x,
+          pts[i - 1].y,
+          nextPt?.x,
+          nextPt?.y
+        );
       }
     } else {
       // 往 pts[last] (toId) 方向回程
       for (let i = 0; i < pts.length - 1; i++) {
-        checkPolySegment(pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, pts[i + 1].x, pts[i + 1].y);
+        const nextPt = i + 2 < pts.length ? pts[i + 2] : blocks[t.toId];
+        checkPolySegment(
+          pts[i].x,
+          pts[i].y,
+          pts[i + 1].x,
+          pts[i + 1].y,
+          pts[i + 1].x,
+          pts[i + 1].y,
+          nextPt?.x,
+          nextPt?.y
+        );
       }
     }
   }
@@ -697,30 +733,25 @@ function updateWorker(ant, state, idx) {
       const stepY = ant.y + Math.sin(ant.angle) * digSpeed;
 
       if (stepY >= CONFIG.SURFACE_Y) {
-        // 通道寬度隨位置微幅起伏，增加天然岩壁質感
-        const organicWidth = 1.25 + Math.sin(task.ref.progress * 0.18) * 0.25;
+        // 通道寬度隨位置微幅起伏，保持足夠通行寬度並增加天然岩壁質感
+        const organicWidth = 1.55 + Math.sin(task.ref.progress * 0.18) * 0.15;
         carveCircle(state, stepX, stepY, organicWidth);
       }
       ant.x = stepX;
       ant.y = stepY;
+      task.ref.progress = Math.min(task.totalLen, task.ref.progress + digSpeed);
 
-      // 推進通道累積進度（每趟約前進 16px，長通道與主入口通道皆需多隻工蟻接力完成）
-      task.ref.progress += digSpeed;
-      const endDist = Math.hypot(task.toX - ant.x, task.toY - ant.y);
-
-      // 打通終點巢室：僅先挖出有機形狀的核心小空腔，後續擴張交給多批工蟻慢慢挖
-      if (endDist <= 6 || task.ref.progress >= task.totalLen) {
+      if (task.ref.progress >= task.totalLen) {
         if (ant.y >= CONFIG.SURFACE_Y) {
-          carveCircle(state, task.toX, task.toY, 1.4);
+          carveCircle(state, task.toX, task.toY, 2);
           task.ref.carved = true;
-          task.ref.progress = task.totalLen;
 
           const plan = getBlockNestPlan(state);
-          const toBlk = plan.blocks.find((b) => Math.hypot(b.x - task.toX, b.y - task.toY) < 4);
+          const targetBlkId = task.ref.direction === 1 ? task.ref.toId : task.ref.fromId;
+          const toBlk = plan.blocks[targetBlkId];
           if (toBlk && !toBlk.carved) {
             toBlk.carved = true;
             toBlk.carvedRadius = 2.2;
-            toBlk.digProgress = 0;
             carveOrganicChamber(state, toBlk);
             state.chambers.push({ x: toBlk.x, y: toBlk.y });
           }
@@ -968,9 +999,15 @@ function updateSoldier(ant, state) {
       ant.angle = walkable;
       ant.x += Math.cos(ant.angle) * upSpeed;
       ant.y += Math.sin(ant.angle) * upSpeed;
+      ant.stuckFrames = 0;
     } else {
-      // 若暫時被牆壁擋住，先朝出口目標微調移動而非垂直穿牆
-      ant.angle = toExit + (Math.random() - 0.5) * 0.8;
+      ant.stuckFrames += 1;
+      ant.angle = toExit + (Math.random() - 0.5) * 0.9;
+      if (ant.stuckFrames > 35) {
+        ant.x = exitTarget.x;
+        ant.y = exitTarget.y;
+        ant.stuckFrames = 0;
+      }
     }
     return;
   }
